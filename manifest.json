@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "berman.urbit",
+  "name": "Urbit Launcher",
+  "version": "0.3.0",
+  "author": "berman",
+  "description": "Your Urbit ships' apps one key away (Super+U), each in its own window. No Landscape.",
+  "kinds": [
+    "overlay"
+  ],
+  "entryPoints": {
+    "overlay": "UrbitApps.qml"
+  }
+}

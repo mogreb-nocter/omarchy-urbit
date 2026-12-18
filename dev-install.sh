@@ -1,0 +1,22 @@
+#!/bin/bash
+# Copy this checkout into the Omarchy plugin folder and validate it.
+# A real copy, not a symlink: Omarchy refuses symlinks in plugin folders, and Omabit
+# pins the exact files of a plugin it hands a sign-in to.
+set -euo pipefail
+
+src="$(cd "$(dirname "$0")" && pwd)"
+dest="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins/berman.urbit"
+
+mkdir -p "$dest/i18n"
+install -m 644 "$src/connect.py" "$dest/"
+install -m 644 "$src/UrbitApps.qml" "$dest/UrbitApps.qml"
+install -m 644 "$src/README.md" "$dest/"
+install -m 755 "$src/urbit_layer.py" "$dest/"
+install -m 644 "$src/i18n/en.json" "$dest/i18n/"
+
+install -m 644 "$src/receiver.py" "$src/ship_window.py" "$dest/"
+install -m 644 "$src/application-connection.json" "$dest/"
+install -m 644 "$src/manifest.json" "$dest/"
+omarchy plugin validate "$dest"
+echo "installed: $dest"
+echo "first time: python3 \"$dest/urbit_layer.py\" setup"

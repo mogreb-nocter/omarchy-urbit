@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.env*
+*.log
+*.key
+*.pem
+config.json
+apps.json
+ui.json
+receipts.json
+connections/
+backups/
+chromium/

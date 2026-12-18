@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "runtime": "python3",
+  "authority": "eyre-owner-session",
+  "entry": "receiver.py",
+  "files": [
+    "manifest.json",
+    "application-connection.json",
+    "receiver.py",
+    "ship_window.py",
+    "urbit_layer.py"
+  ]
+}
