@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls.impl as Impl
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
@@ -31,39 +32,72 @@ Item {
   readonly property string script: decodeURIComponent(String(Qt.resolvedUrl("urbit_layer.py")).replace(/^file:\/\//, ""))
   readonly property var ship: shipIndex < ships.length ? ships[shipIndex] : null
 
-  // Sizes follow AppGrid so the two read as one family.
-  readonly property int iconSize: Math.round(56 * Style.fontScale)
-  readonly property int labelHeight: Math.ceil(labelMetrics.height) * 2
-  readonly property int cellGutter: Style.spacing.sm
-  readonly property int cellPadding: Style.spacing.lg
-  readonly property int cellWidth: Math.round(iconSize * 2.2)
-  readonly property int cellHeight: cellPadding * 2 + iconSize + Style.spacing.md + labelHeight
+  // Only a layout key is persisted. The private identity registry is never rewritten.
+  readonly property var styles: ["native", "illustrated", "manual"]
+  property string layout: "native"
+  property bool choosing: false
+  property var identities: ({})
+  property bool saveError: false
+  readonly property bool manual: layout === "manual"
+  readonly property bool nativeView: layout === "native"
+  readonly property bool side: !nativeView && gridWidth >= Style.space(520)
+  readonly property int rail: side ? Math.round(gridWidth * 0.30) : 0
+  readonly property int available: gridWidth - rail
+  readonly property var identity: ship && Object.prototype.hasOwnProperty.call(identities,ship.ship) ? identities[ship.ship] : null
+  readonly property string sigil: identity && /^~[a-z]{3,6}(-[a-z]{6})*$/.test(ship.ship) ? "file://" + stateDir + "/identity/" + ship.ship + ".png" : ""
+  readonly property string plate: !ship ? "plate-2" : identity === "wire" ? "plate-1" : "plate-0"
+  readonly property color ink: Commons.Color.menu.text
+  readonly property color paper: Commons.Color.menu.background
+  readonly property color rule: Util.alpha(ink, 0.24)
+  readonly property var bitmaps: ["groups","glurff","grubbery","hawk","hawk-s3","noltbook","pals","webterm","trunk","planet-picker","connect","sync","doctor","appearance"]
   readonly property int maxColumns: 5
   property bool headerFocus: false
-  readonly property int countHere: ship ? ship.apps.length : 3
+  readonly property int cellGutter: Style.spacing.sm
+  readonly property int iconSize: Style.space(manual ? 24 : 32)
+  readonly property int cellHeight: Style.space(choosing ? 60 : manual ? 52 : nativeView ? 104 : 84)
+  readonly property int countHere: ship ? ship.apps.length : choosing ? 3 : 4
+  readonly property int columns: choosing ? 1 : Math.max(1, Math.min(manual ? 2 : nativeView ? maxColumns : 3, Math.floor(available/Style.space(manual ? 172 : 110))))
   readonly property int stride: Math.max(1, Math.ceil(countHere / Math.max(1, Math.ceil(countHere / columns))))
-  readonly property int pitch: Math.floor(gridWidth / stride)
-  readonly property int mostApps: {
-    var most = 0
-    for (var i = 0; i < ships.length; i++) most = Math.max(most, (ships[i].apps || []).length)
-    return most
-  }
-  // The card keeps one height across ships, so switching tabs never jumps.
-  readonly property int rows: Math.max(2, Math.min(4, Math.ceil(mostApps / columns)))
-  readonly property int borderWidth: Math.max(1, Style.space(2))
+  readonly property int pitch: Math.floor(available / stride)
+  readonly property int borderWidth: Math.max(1, Style.space(manual ? 1 : 2))
   readonly property int contentMargin: Style.spacing.panelPadding
   readonly property int inset: contentMargin + borderWidth
-  readonly property int headerHeight: Math.max(Style.space(36), Style.font.heading + Style.spacing.controlPaddingY * 2)
-  readonly property int tabHeight: Math.max(Style.space(30), Style.font.body + Style.spacing.controlPaddingY * 2)
-  readonly property int sectionSpacing: Style.spacing.xl
-  readonly property int screenMargin: Style.space(40)
-  readonly property int cardWidth: Math.min(panel.width - screenMargin * 2, maxColumns * cellWidth + inset * 2)
-  readonly property int columns: Math.max(1, Math.floor((cardWidth - inset * 2) / cellWidth))
-  readonly property int gridWidth: columns * cellWidth
+  readonly property int headerHeight: Style.space(34)
+  readonly property int tabHeight: Style.space(34)
+  readonly property int sectionSpacing: Style.space(12)
+  readonly property int screenMargin: Style.space(32)
+  readonly property int cardWidth: Math.min(panel.width - screenMargin * 2, Style.space(648))
+  readonly property int gridWidth: Math.max(1,cardWidth - inset * 2)
   readonly property int cardHeight: Math.min(panel.height - screenMargin * 2,
-    inset * 2 + headerHeight + tabHeight + sectionSpacing * 2 + rows * cellHeight)
+    inset * 2 + headerHeight + tabHeight + sectionSpacing * 2 + Style.space(manual ? 260 : nativeView ? 208 : 252))
+
+  FileView {
+    id: preference
+    path: root.stateDir + "/appearance.txt"
+    printErrors: false
+    atomicWrites: true
+    onLoaded: {
+      const value = text().trim()
+      if (root.styles.includes(value)) root.layout = value
+    }
+    onSaveFailed: root.saveError = true
+  }
+  FileView {
+    path: root.stateDir + "/identity/plates.json"
+    printErrors: false
+    onLoaded: {
+      try { root.identities = JSON.parse(text()) || {} } catch (_) { root.identities = {} }
+    }
+  }
+  function appearance(show) {
+    choosing = show
+    setFilter("")
+    selectedIndex = show ? styles.indexOf(layout) : 3
+    grid.positionViewAtIndex(selectedIndex, GridView.Contain)
+  }
 
   function open(payloadJson) {
+    root.choosing = false
     root.filterText = ""
     root.selectedIndex = 0
     root.headerFocus = false
@@ -93,6 +127,7 @@ Item {
     var data = null
     try { data = JSON.parse(text || "{}") } catch (e) { data = null }
     root.ships = data && Array.isArray(data.ships) ? data.ships : []
+    root.shipIndex = Math.min(root.shipIndex,root.ships.length)
     root.loaded = true
     root.syncing = false
     root.rebuild()
@@ -103,7 +138,13 @@ Item {
     var list = root.ship && Array.isArray(root.ship.apps) ? root.ship.apps : [
       {desk:"connect", title:"Connect via Omabit", glyph:"\u{F033E}"},
       {desk:"sync", title:root.syncing ? "Syncing…" : "Sync apps", glyph:"\u{F04E6}"},
-      {desk:"doctor", title:"Check", glyph:"\u{F04D9}"}
+      {desk:"doctor", title:"Diagnostics"},
+      {desk:"appearance", title:"Appearance"}
+    ]
+    if (root.choosing) list = [
+      {desk:"native", title:"Native"},
+      {desk:"illustrated", title:"Illustrated"},
+      {desk:"manual", title:"Field Manual"}
     ]
     var needle = root.filterText.toLowerCase()
     if (needle) {
@@ -119,6 +160,7 @@ Item {
   function setShip(index) {
     var count = root.ships.length + 1
     root.shipIndex = (index + count) % count
+    root.choosing = false
     root.filterText = ""
     root.selectedIndex = 0
     root.rebuild()
@@ -142,7 +184,15 @@ Item {
     var app = root.apps[index]
     if (!app) return
     if (!root.ship) {
-      if (app.desk === "connect") {
+      if (root.choosing) {
+        if (!root.styles.includes(app.desk)) return
+        root.layout = app.desk
+        root.saveError = false
+        preference.setText(app.desk + "\n")
+        root.setShip(0)
+      } else if (app.desk === "appearance") {
+        root.appearance(true)
+      } else if (app.desk === "connect") {
         Quickshell.execDetached(["/usr/bin/python3", "-IB", root.script.slice(0, root.script.lastIndexOf("/") + 1) + "connect.py"])
         root.dismiss()
       } else if (!root.syncing) root.run(app.desk)
@@ -159,12 +209,6 @@ Item {
   }
 
   Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
-
-  FontMetrics {
-    id: labelMetrics
-    font.family: Style.font.menuFamily
-    font.pixelSize: Style.font.body
-  }
 
   FileView {
     id: uiFile
@@ -202,7 +246,7 @@ Item {
       width: root.cardWidth
       height: root.cardHeight
       anchors.centerIn: parent
-      radius: Style.cornerRadius
+      radius: 0
       color: Commons.Color.menu.background
       borderSpec: Border.surfaceSpec("menu", "border", Commons.Color.menu.border, root.borderWidth)
       padding: root.contentMargin
@@ -221,6 +265,7 @@ Item {
         Keys.onPressed: function(event) {
           if (event.key === Qt.Key_Escape) {
             if (root.filterText) root.setFilter("")
+            else if (root.choosing) root.appearance(false)
             else root.dismiss()
           } else if (!root.filterText && event.modifiers === Qt.NoModifier && event.key >= Qt.Key_1 && event.key <= Qt.Key_2 && event.key - Qt.Key_1 < root.ships.length) {
             root.headerFocus = false
@@ -257,6 +302,13 @@ Item {
         }
       }
 
+      Rectangle {
+        anchors.fill: parent
+        anchors.margins: 4
+        visible: root.manual
+        color: "transparent"
+        border.color: root.ink
+      }
       Column {
         width: root.gridWidth
         anchors.horizontalCenter: parent.horizontalCenter
@@ -265,150 +317,172 @@ Item {
         anchors.topMargin: card.contentTopInset
         anchors.bottomMargin: card.contentBottomInset
         spacing: root.sectionSpacing
-
-        // Search line, as in Omarchy's app grid.
-        Rectangle {
-          x: root.cellGutter
-          width: parent.width - root.cellGutter * 2
-          height: root.headerHeight
-          radius: Style.cornerRadius
-          color: Util.alpha(Commons.Color.menu.text, 0.06)
-
-          Text {
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.leftMargin: Style.spacing.controlPaddingX
-            anchors.rightMargin: Style.spacing.controlPaddingX
-            anchors.verticalCenter: parent.verticalCenter
-            textFormat: Text.PlainText
-            text: root.filterText || strings.t("search", "Search %1…").arg(root.ship ? root.ship.label : "Setup")
-            color: Commons.Color.menu.text
-            opacity: root.filterText ? 1 : 0.58
-            font.family: Style.font.menuFamily
-            font.pixelSize: Style.font.heading
-            elide: Text.ElideRight
-          }
-        }
-
-        // Ships on the left (Tab switches), setup on the right.
         Item {
-          x: root.cellGutter
-          width: parent.width - root.cellGutter * 2
+          width: parent.width
           height: root.tabHeight
-
+          Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: root.manual ? root.ink : root.rule }
           Row {
-            anchors.left: parent.left
+            spacing: Style.space(9)
             anchors.verticalCenter: parent.verticalCenter
-            spacing: Style.spacing.sm
-
+            Impl.IconImage {
+              anchors.verticalCenter: parent.verticalCenter
+              visible: !root.side && root.sigil !== "" && status === Image.Ready
+              width: Style.space(24); height: width
+              source: root.sigil
+              color: root.ink
+            }
             Repeater {
               model: root.ships
               delegate: Chip {
                 required property var modelData
                 required property int index
-                height: root.tabHeight
-                glyph: String(index + 1)
+                glyph: index < 2 ? String(index + 1) : ""
                 text: String(modelData.label || modelData.ship)
                 active: index === root.shipIndex
                 onClicked: { root.headerFocus = false; root.setShip(index) }
               }
             }
           }
-
           Row {
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            spacing: Style.spacing.sm
-
+            spacing: Style.space(12)
             Text {
               anchors.verticalCenter: parent.verticalCenter
               text: "Lab (WIP)"
               font.family: Style.font.menuFamily
               font.pixelSize: Style.font.body
-              color: Commons.Color.menu.text
+              color: root.ink
               opacity: 0.46
-              visible: root.gridWidth >= Style.space(560)
+              visible: root.gridWidth >= Style.space(560) && root.ships.length <= 2
             }
             Chip {
-              height: root.tabHeight
-              active: root.shipIndex === root.ships.length
-              glyph: "\u{F0493}"
+              active: !root.ship
               text: "Setup"
               onClicked: { root.headerFocus = false; root.setShip(root.ships.length) }
             }
           }
         }
-
         Item {
           width: parent.width
-          height: parent.height - root.headerHeight - root.tabHeight - root.sectionSpacing * 2
-
+          height: parent.height - root.tabHeight - root.sectionSpacing
+          Item {
+            visible: root.side
+            width: Math.max(0, root.rail - root.sectionSpacing)
+            height: parent.height
+            Rectangle { width: 1; height: parent.height; anchors.right: parent.right; color: root.manual ? root.ink : root.rule }
+            Column {
+              anchors.centerIn: parent
+              anchors.horizontalCenterOffset: -Style.space(5)
+              spacing: Style.space(12)
+              Impl.IconImage {
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: Math.max(1,Math.min(root.rail - Style.space(28), Math.floor((parent.parent.height-Style.space(86))*184/216)))
+                height: Math.round(width*216/184)
+                smooth: false
+                source: root.side ? Qt.resolvedUrl("art/"+root.plate+".png") : ""
+                color: root.ink
+              }
+              Impl.IconImage {
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: root.side && root.sigil !== "" && status === Image.Ready
+                width: Style.space(root.manual ? 48 : 42); height: width
+                source: root.sigil
+                color: root.ink
+              }
+              Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: root.manual
+                text: root.ship ? "FIG. " + String(root.shipIndex+1).padStart(2,"0") + "  /  PLANET" : "FIG. 03  /  SETUP"
+                color: root.ink
+                font.family: Style.font.menuFamily
+                font.pixelSize: Style.space(11)
+                font.letterSpacing: 1
+              }
+            }
+          }
+          Rectangle {
+            x: root.rail
+            width: root.available
+            height: root.headerHeight
+            color: root.manual ? "transparent" : Util.alpha(root.ink,0.06)
+            border.width: root.manual ? 1 : 0
+            border.color: root.ink
+            Text {
+              anchors.fill: parent
+              anchors.leftMargin: Style.space(12)
+              anchors.rightMargin: Style.space(84)
+              verticalAlignment: Text.AlignVCenter
+              font.family: Style.font.menuFamily
+              font.pixelSize: Style.font.body
+              color: root.ink
+              textFormat: Text.PlainText
+              opacity: root.filterText ? 1 : 0.74
+              text: root.saveError ? "Could not save appearance" : root.filterText || (root.choosing ? "Appearance" : "\u{F0349}  Search " + (root.ship ? "apps" : "setup"))
+              elide: Text.ElideRight
+            }
+            Text {
+              anchors.right: parent.right; anchors.rightMargin: Style.space(10)
+              anchors.verticalCenter: parent.verticalCenter
+              text: root.filterText ? "Esc clear" : root.choosing ? "Esc back" : "Tab ⇥"
+              color: root.ink; opacity: 0.72
+              font.family: Style.font.menuFamily; font.pixelSize: Style.space(11)
+            }
+          }
           GridView {
             id: grid
             objectName: "urbitAppGrid"
-            anchors.fill: parent
+            x: root.rail
+            width: root.available
+            readonly property int room: Math.max(1,parent.height-root.headerHeight-root.sectionSpacing)
+            height: Math.min(room, Math.max(1,Math.ceil(root.apps.length/root.stride))*root.cellHeight)
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: Math.floor((room-height)/2)
             model: root.apps
             clip: true
             cellWidth: root.pitch
             cellHeight: root.cellHeight
             boundsBehavior: Flickable.StopAtBounds
-
             delegate: Item {
               id: cell
-
               required property int index
               required property var modelData
               readonly property bool selected: !root.headerFocus && index === root.selectedIndex
-
-              width: root.pitch
-              height: root.cellHeight
-
+              readonly property bool horizontal: root.manual || root.choosing
+              readonly property color tint: !selected ? root.ink : root.manual ? root.paper : Commons.Color.menu.selectedText
+              width: root.pitch; height: root.cellHeight
               Rectangle {
-                id: tile
-                anchors.horizontalCenter: parent.horizontalCenter
-                y: root.cellPadding
-                width: root.iconSize
-                height: width
-                radius: Math.max(Style.cornerRadius, width * 0.23)
-                color: Util.alpha(symbol.color, cell.selected ? 0.22 : 0.10)
-                Text {
-                  id: symbol
-                  anchors.centerIn: parent
-                  textFormat: Text.PlainText
-                  text: cell.modelData.glyph
-                  color: cell.selected ? Commons.Color.accent : Commons.Color.menu.text
-                  font.family: Style.font.menuFamily
-                  font.pixelSize: Math.round(root.iconSize * 0.62)
-                }
+                anchors.fill: parent; anchors.margins: 2
+                color: !cell.selected ? "transparent" : root.manual ? root.ink : Commons.Color.menu.selectedBackground
+                border.width: cell.selected && !root.manual ? 1 : 0
+                border.color: cell.tint
               }
-
-              // The selection marks the app's name, not the whole cell (as AppGrid does).
-              Rectangle {
-                anchors.centerIn: label
-                width: Math.min(cell.width - root.cellGutter * 2, label.contentWidth + Style.spacing.md * 2)
-                height: label.contentHeight + Style.spacing.xs * 2
-                radius: Style.cornerRadius
-                color: cell.selected ? Commons.Color.menu.selectedBackground : "transparent"
+              Impl.IconImage {
+                id: icon
+                visible: !root.choosing
+                x: cell.horizontal ? Style.space(14) : Math.floor((cell.width-width)/2)
+                y: cell.horizontal ? Math.floor((cell.height-height)/2) : Math.floor((cell.height-height-Style.space(26))/2)
+                width: root.iconSize; height: width
+                color: cell.tint
+                smooth: false
+                source: Qt.resolvedUrl("art/"+(root.bitmaps.includes(cell.modelData.desk) ? cell.modelData.desk : "other")+"-32.png")
               }
-
               Text {
-                id: label
-                anchors.top: tile.bottom
-                anchors.topMargin: Style.spacing.md
-                anchors.horizontalCenter: parent.horizontalCenter
-                width: parent.width - (root.cellGutter + Style.spacing.md) * 2
+                x: !cell.horizontal ? 3 : root.choosing ? Style.space(18) : icon.x + icon.width + Style.space(12)
+                y: cell.horizontal ? 0 : icon.y + icon.height + Style.space(6)
+                width: cell.width-x-4
+                height: cell.height-y
                 textFormat: Text.PlainText
-                text: String(cell.modelData.title || cell.modelData.desk)
-                color: cell.selected ? Commons.Color.menu.selectedText : Commons.Color.menu.text
+                text: String(cell.modelData.title || cell.modelData.desk) + (root.choosing && root.layout === cell.modelData.desk ? "   ✓" : "")
+                color: cell.tint
                 font.family: Style.font.menuFamily
                 font.pixelSize: Style.font.body
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignTop
+                horizontalAlignment: cell.horizontal ? Text.AlignLeft : Text.AlignHCenter
+                verticalAlignment: cell.horizontal ? Text.AlignVCenter : Text.AlignTop
                 wrapMode: Text.Wrap
                 maximumLineCount: 2
                 elide: Text.ElideRight
               }
-
               MouseArea {
                 id: cellMouse
                 anchors.fill: parent
@@ -423,8 +497,8 @@ Item {
           }
 
           Text {
-            anchors.centerIn: parent
-            width: parent.width - root.contentMargin * 2
+            anchors.centerIn: grid
+            width: grid.width - root.contentMargin * 2
             visible: root.loaded && root.apps.length === 0
             textFormat: Text.PlainText
             text: root.filterText
@@ -442,8 +516,6 @@ Item {
     }
   }
 
-  // A ship tab or a quiet setup action. Inline components cannot see ids
-  // outside themselves, so sizes come in as properties or from Style.
   component Chip: Rectangle {
     id: chip
 
@@ -452,14 +524,15 @@ Item {
     property bool active: false
     border.width: chip.active && root.headerFocus ? 1 : 0
     border.color: Commons.Color.accent
-    property bool quiet: false
+    height: root.tabHeight
     signal clicked()
 
-    width: chipRow.implicitWidth + Style.spacing.controlPaddingX * 2
-    radius: Style.cornerRadius
-    color: chip.active ? Commons.Color.menu.selectedBackground
+    width: Math.min(chipRow.implicitWidth + Style.spacing.controlPaddingX * 2, Style.space(194))
+    radius: 0
+    color: chip.active && root.manual ? root.ink
       : (chipMouse.containsMouse ? Util.alpha(Commons.Color.menu.text, 0.08) : "transparent")
 
+    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 2; visible: chip.active && !root.manual; color: Commons.Color.menu.selectedText }
     Row {
       id: chipRow
       anchors.centerIn: parent
@@ -470,7 +543,7 @@ Item {
         visible: chip.glyph !== ""
         textFormat: Text.PlainText
         text: chip.glyph
-        color: chip.active ? Commons.Color.menu.selectedText : Commons.Color.menu.text
+        color: chip.active ? (root.manual ? root.paper : Commons.Color.menu.selectedText) : root.ink
         opacity: chip.active ? 1 : 0.58
         font.family: Style.font.menuFamily
         font.pixelSize: Style.font.body
@@ -479,9 +552,11 @@ Item {
       Text {
         anchors.verticalCenter: parent.verticalCenter
         textFormat: Text.PlainText
+        width: Math.min(implicitWidth,Style.space(151))
+        elide: Text.ElideRight
         text: chip.text
-        color: chip.active ? Commons.Color.menu.selectedText : Commons.Color.menu.text
-        opacity: chip.active ? 1 : (chip.quiet ? 0.58 : 0.8)
+        color: chip.active ? (root.manual ? root.paper : Commons.Color.menu.selectedText) : root.ink
+        opacity: chip.active ? 1 : 0.86
         font.family: Style.font.menuFamily
         font.pixelSize: Style.font.body
       }

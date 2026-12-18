@@ -1,6 +1,6 @@
 # From a key press to an app window
 
-`UrbitApps.qml` is an Omarchy shell overlay, not a replacement desktop. The first text menu made identity and navigation harder to see. A five-column maximum, balanced rows and a stable frame make switching ships predictable. Local glyphs avoid loading ship-supplied artwork in the shell.
+`UrbitApps.qml` is an Omarchy shell overlay, not a replacement desktop. The first text menu made identity and navigation harder to see. Three layouts share one keyboard handler and app model. Local bitmap icons avoid loading ship-supplied artwork in the shell.
 
 `urbit_layer.py sync` asks Omabit to read `%docket /charges`. It resolves app sites and glob bases and writes `apps.json` and a reduced `ui.json` under the local state directory. Search works from that snapshot. Opening an app is separate: match the Chromium window class exactly and focus by Hyprland address, or start a window. Chromium can omit ports from classes, so distinct profiles matter.
 
@@ -21,4 +21,4 @@ The last test requires Linux, a writable private temporary directory, Chromium, 
 
 Keep `main` usable. Work on a separate branch and use an isolated desktop profile for installations: a branch does not isolate the plugin directory. Review the diff and test before merging. Modifying a pinned file, including whitespace, changes the Omabit artifact digest. Review the complete receiver before comparing the isolated collector’s `app-plugins` output to `TARGET` in `connect.py`. Never auto-accept a new digest.
 
-Next: try a visual refinement on `feat/visual-refresh`, keeping keyboard navigation and identity clear. Later possibilities include better diagnostics and a disposable fake-ship workflow under Lab. These are ideas, not shipped features.
+See [Appearance](appearance.md) for layout and identity settings. Later possibilities include better diagnostics and a disposable fake-ship workflow under Lab. These are ideas, not shipped features.

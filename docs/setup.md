@@ -35,6 +35,27 @@ Use **Setup → Sync apps** after app or inventory changes. Run `setup` again fo
 - **No overlay:** check `hyprctl configerrors`, key collisions and plugin enablement. `omarchy-shell shell rescanPlugins` can refresh discovery; loaded QML may remain cached until the next desktop session.
 - **Sign-in mismatch or timeout:** stop and check Omabit Application Connections. Do not repeatedly approve or disable the fingerprint check.
 
+## Visual-only upgrade
+
+For a working 0.3.0 installation, use just the artwork and QML from the 0.4.0 checkout. This does not change Omabit’s pinned receiver or its manifest version. Close the launcher and run from the repository root:
+
+```bash
+(
+  set -eu
+  plugin="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins/berman.urbit"
+  test -f "$plugin/UrbitApps.qml"
+  backup=$(mktemp -d "$HOME/urbit-ui-backup.XXXXXX")
+  cp -p "$plugin/UrbitApps.qml" "$backup/"
+  printf 'Backup: %s\n' "$backup"
+  install -d "$plugin/art"
+  install -m 644 art/*.png "$plugin/art/"
+  install -m 644 UrbitApps.qml "$plugin/"
+  omarchy plugin validate "$plugin"
+)
+```
+
+If you still see the old menu, `omarchy restart shell` refreshes cached QML and briefly interrupts shell panels. Choose **Setup → Appearance**. To revert, restore the backed-up QML and refresh the shell. The old view ignores the new art and preference.
+
 ## Upgrade or remove
 
 Close app windows, disconnect and reconcile the existing launcher sessions in Omabit **before replacing the receiver or changing origins**. Preserve a copy of the old plugin until revocation is confirmed. For an upgrade, review the new version, repeat installation and verify the new fingerprint before approving again.

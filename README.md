@@ -2,7 +2,7 @@
 
 **Super+U → choose a ship → open an app.** No detour through Landscape, no extra entries in Super+Space. This is an experimental desktop plugin, not a new Urbit client or a ship installer.
 
-![Launcher showing nine apps with Tlon selected](docs/screenshots/01-daily.png)
+![Field Manual in Flexoki Light — a two-column index with Tlon selected](docs/screenshots/01-daily.png)
 
 Built on **[Omabit by thelifeandtimes](https://github.com/thelifeandtimes/omabit)**. Its collector provides the saved ship connections, authenticated queries and optional application sign-in. [Omarchy](https://github.com/omacom/omarchy) provides the shell, styling and keyboard integration. This project connects those pieces; the apps themselves still run on [Urbit](https://urbit.org/).
 
@@ -10,9 +10,15 @@ Built on **[Omabit by thelifeandtimes](https://github.com/thelifeandtimes/omabit
 
 I wanted to check Tlon from the desktop I already use. A shortcut would work for one app, but which identity would it open? The grid puts the ship first, keeps each ship’s inventory separate and lets me switch without adding every app twice to my regular launcher.
 
-![Second ship, different inventory](docs/screenshots/02-dev.png)
+## Three appearances, one shortcut
 
-Screenshots from development. Ship names have been replaced with aliases.
+Choose **Setup → Appearance**. The launcher remembers your choice. **Field Manual** (above) is a two-column index with inverted selection. **Illustrated** pairs the grid with a monochrome planet. **Native** is the compact default for new installs.
+
+| Illustrated | Native |
+| --- | --- |
+| ![Wireframe planet and six apps](docs/screenshots/02-dev.png) | ![Compact grid without a side panel](docs/screenshots/native.png) |
+
+Offscreen QML renders with demo labels and no personal sigils. [How to choose artwork and add a local sigil](docs/appearance.md).
 
 ## Using it
 
@@ -24,9 +30,9 @@ Screenshots from development. Ship names have been replaced with aliases.
 | Arrows | Move between apps. Up from the top row selects the tabs; Left/Right switches; Down returns. |
 | Type | Filter the current tab |
 | Enter | Open the selection or focus its existing window |
-| Esc | Clear search, then dismiss |
+| Esc | Clear search, go back from Appearance, or dismiss |
 
-**0.3.0 · experimental.** The original two-ship setup opened Tlon signed in on both ships. This sanitized distribution has its own receiver fingerprint; its login path was tested with synthetic credentials, not a fresh live grant. Lab is a disabled placeholder. No automatic background sync or renewal.
+**0.4.0 · experimental.** The original two-ship setup opened Tlon signed in on both ships. This sanitized distribution has its own receiver fingerprint; its login path was tested with synthetic credentials, not a fresh live grant. Lab is a disabled placeholder. No automatic background sync or renewal.
 
 > **Before installing:** Omabit sign-in grants a separate **full web-owner session**, not permission for just one app. Review [security and sign-in](SECURITY.md). Do not install over an existing connection.
 

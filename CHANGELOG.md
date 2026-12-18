@@ -1,5 +1,11 @@
 # Changes
 
+## 0.4.0 — Appearances
+
+- Choose Native, Illustrated or Field Manual in Setup. Selection persists locally.
+- Adds theme-tinted bitmap icons, static planet plates and optional private sigil masks. Check is now Diagnostics.
+- The pinned receiver files (including the 0.3.0 plugin manifest) are unchanged. This is a UI-only release. For a connected build, follow the [visual-only upgrade](docs/setup.md#visual-only-upgrade) instead of running the installer.
+
 ## 0.3.0 — first public preview
 
 - Replaces the initial text-menu prototype with a keyboard-driven overlay, peer ship tabs, search and Setup.
