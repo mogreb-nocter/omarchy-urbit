@@ -10,11 +10,12 @@ import sys
 from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fleet
 import urbit_layer as layer
 
 # Update only after reviewing a new receiver generation in Hunk.
 TARGET = dict(plugin_id='berman.urbit', profile='default',
-              artifact_sha256='2c9ff5d5cd20b67b8b3d38ea5f59e037f7e2d94665c9821fa90346f91bad0f6d')
+              artifact_sha256='7082e57c18fe042c70a6783a102620a29cb76f9deab835badb61dc5bb4b47fc2')
 
 
 def require(ok):
@@ -54,8 +55,15 @@ def plan(entry):
     profile = entry['profile']
     row = select(entry, json.loads(layer.STATE.read_bytes())[profile], get('ships'))
     require(any(p['target'] == TARGET and p['status'] == 'available' for p in get('app-plugins')))
-    active = [x for x in get('app-connections') if x['target']['plugin_id'] == TARGET['plugin_id']
-              and x['ship'] == row['ship'] and x['phase'] != 'closed']
+    active = []
+    for x in get('app-connections'):
+        if not fleet.outstanding(x):
+            continue
+        if x.get('fleet') is not None:
+            if x['ship'] == row['ship'] or x.get('origin') == row['origin']:
+                raise RuntimeError('Resolve the conflicting fleet session in Omabit Application Connections first.')
+        elif x['ship'] == row['ship'] and x['phase'] != 'closed':
+            active.append(x)
     if active:
         x, = active
         confirmed(x, row, profile, x['request_id'])

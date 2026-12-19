@@ -27,6 +27,8 @@ Item {
   property var ships: []
   property var apps: []
   property bool loaded: false
+  property bool fleetEnabled: false
+  property bool desktopEnabled: true
 
   readonly property string stateDir: (Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state")) + "/urbit-layer"
   readonly property string script: decodeURIComponent(String(Qt.resolvedUrl("urbit_layer.py")).replace(/^file:\/\//, ""))
@@ -55,7 +57,7 @@ Item {
   readonly property int cellGutter: Style.spacing.sm
   readonly property int iconSize: Style.space(manual ? 24 : 32)
   readonly property int cellHeight: Style.space(choosing ? 60 : manual ? 52 : nativeView ? 104 : 84)
-  readonly property int countHere: ship ? ship.apps.length : choosing ? 3 : 4
+  readonly property int countHere: ship ? ship.apps.length : choosing ? 3 : 3 + Number(fleetEnabled) + Number(desktopEnabled)
   readonly property int columns: choosing ? 1 : Math.max(1, Math.min(manual ? 2 : nativeView ? maxColumns : 3, Math.floor(available/Style.space(manual ? 172 : 110))))
   readonly property int stride: Math.max(1, Math.ceil(countHere / Math.max(1, Math.ceil(countHere / columns))))
   readonly property int pitch: Math.floor(available / stride)
@@ -92,7 +94,7 @@ Item {
   function appearance(show) {
     choosing = show
     setFilter("")
-    selectedIndex = show ? styles.indexOf(layout) : 3
+    selectedIndex = show ? styles.indexOf(layout) : apps.findIndex(app => app.desk === "appearance")
     grid.positionViewAtIndex(selectedIndex, GridView.Contain)
   }
 
@@ -126,8 +128,13 @@ Item {
   function load(text) {
     var data = null
     try { data = JSON.parse(text || "{}") } catch (e) { data = null }
+    const current = root.ship ? root.ship.profile : null
+    const setup = root.loaded && !root.ship && root.opened
+    root.fleetEnabled = !!data && data.fleet === true
+    root.desktopEnabled = !data || data.desktop !== false
     root.ships = data && Array.isArray(data.ships) ? data.ships : []
-    root.shipIndex = Math.min(root.shipIndex,root.ships.length)
+    const index = root.ships.findIndex(s => s.profile === current)
+    root.shipIndex = setup ? root.ships.length : Math.max(0, index)
     root.loaded = true
     root.syncing = false
     root.rebuild()
@@ -135,12 +142,18 @@ Item {
 
   function rebuild() {
     pointerGate.reset()
+    Qt.callLater(function() {
+      if (root.ship) shipTabs.positionViewAtIndex(root.shipIndex, ListView.Contain)
+    })
     var list = root.ship && Array.isArray(root.ship.apps) ? root.ship.apps : [
       {desk:"connect", title:"Connect via Omabit", glyph:"\u{F033E}"},
       {desk:"sync", title:root.syncing ? "Syncing…" : "Sync apps", glyph:"\u{F04E6}"},
       {desk:"doctor", title:"Diagnostics"},
       {desk:"appearance", title:"Appearance"}
     ]
+    if (!root.ship && !root.desktopEnabled) list.shift()
+    if (!root.ship && root.fleetEnabled)
+      list.push({desk:"fleet", title:strings.t("fleet.connections", "Fleet connections")})
     if (root.choosing) list = [
       {desk:"native", title:"Native"},
       {desk:"illustrated", title:"Illustrated"},
@@ -192,6 +205,9 @@ Item {
         root.setShip(0)
       } else if (app.desk === "appearance") {
         root.appearance(true)
+      } else if (app.desk === "fleet") {
+        root.dismiss()
+        Quickshell.execDetached(["omarchy-shell", "thelifeandtimes.omabit.monitor", "applications", "berman.urbit"])
       } else if (app.desk === "connect") {
         Quickshell.execDetached(["/usr/bin/python3", "-IB", root.script.slice(0, root.script.lastIndexOf("/") + 1) + "connect.py"])
         root.dismiss()
@@ -321,29 +337,35 @@ Item {
           width: parent.width
           height: root.tabHeight
           Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: root.manual ? root.ink : root.rule }
-          Row {
+          ListView {
+            id: shipTabs
+            anchors.left: parent.left
+            anchors.right: setupTabs.left
+            anchors.rightMargin: Style.spacing.sm
+            height: parent.height
+            clip: true
+            orientation: ListView.Horizontal
+            boundsBehavior: Flickable.StopAtBounds
             spacing: Style.space(9)
-            anchors.verticalCenter: parent.verticalCenter
-            Impl.IconImage {
+            header: Impl.IconImage {
               anchors.verticalCenter: parent.verticalCenter
               visible: !root.side && root.sigil !== "" && status === Image.Ready
-              width: Style.space(24); height: width
+              width: visible ? Style.space(24) : 0; height: width
               source: root.sigil
               color: root.ink
             }
-            Repeater {
-              model: root.ships
-              delegate: Chip {
-                required property var modelData
-                required property int index
-                glyph: index < 2 ? String(index + 1) : ""
-                text: String(modelData.label || modelData.ship)
-                active: index === root.shipIndex
-                onClicked: { root.headerFocus = false; root.setShip(index) }
-              }
+            model: root.ships
+            delegate: Chip {
+              required property var modelData
+              required property int index
+              glyph: index < 2 ? String(index + 1) : ""
+              text: String(modelData.label || modelData.ship)
+              active: index === root.shipIndex
+              onClicked: { root.headerFocus = false; root.setShip(index) }
             }
           }
           Row {
+            id: setupTabs
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             spacing: Style.space(12)
@@ -418,7 +440,7 @@ Item {
               color: root.ink
               textFormat: Text.PlainText
               opacity: root.filterText ? 1 : 0.74
-              text: root.saveError ? "Could not save appearance" : root.filterText || (root.choosing ? "Appearance" : "\u{F0349}  Search " + (root.ship ? "apps" : "setup"))
+              text: root.saveError ? "Could not save appearance" : root.filterText || (root.ship && root.ship.status ? root.ship.label : root.choosing ? "Appearance" : "\u{F0349}  Search " + (root.ship ? "apps" : "setup"))
               elide: Text.ElideRight
             }
             Text {
@@ -500,9 +522,14 @@ Item {
             anchors.centerIn: grid
             width: grid.width - root.contentMargin * 2
             visible: root.loaded && root.apps.length === 0
+            wrapMode: Text.WordWrap
             textFormat: Text.PlainText
             text: root.filterText
               ? strings.t("noMatch", "No apps match “%1”").arg(root.filterText)
+              : root.ship && root.ship.status === "route" ? strings.t("fleet.route", "Check Ship URLs in Omabit, then sync.")
+              : root.ship && root.ship.status === "unverified" ? strings.t("fleet.unverified", "Could not verify ship. Check Omabit.")
+              : root.ship && root.ship.status === "connect" ? strings.t("fleet.connect", "Setup → Fleet connections, then sync.")
+              : root.ship && root.ship.status === "error" ? strings.t("fleet.error", "Check fleet connection and sync again.")
               : strings.t("noApps", "No apps yet. Choose Sync.")
             color: Commons.Color.menu.text
             opacity: 0.7

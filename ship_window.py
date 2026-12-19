@@ -53,6 +53,8 @@ def show(session,url,profile,test=False):
             if len(pages)!=1: raise RuntimeError('page')
             sid=rpc('Target.attachToTarget',dict(targetId=pages[0]['targetId'],flatten=True))['sessionId']
             cookie=dict(name=session['cookie_name'],value=session['cookie_value'],url=origin+'/',path='/',sameSite='Strict')
+            if origin.startswith('https://'):
+                cookie['secure'] = True
             if not rpc('Network.setCookie',cookie,sessionId=sid).get('success'): raise RuntimeError('cookie')
             if 'errorText' in rpc('Page.navigate',dict(url=url),sessionId=sid): raise RuntimeError('navigate')
             rpc('Target.detachFromTarget',dict(sessionId=sid))

@@ -6,7 +6,7 @@ own app grid, one tab per ship, with themed app glyphs. Picking an app focuses i
 or opens it in that ship's own Chromium profile.
 
 Commands
-  setup [--key "SUPER + U"]   write a config if missing, sync, enable the picker, add the key, install the post-update check
+  setup [--fleet] [--key "SUPER + U"]   write a config if missing, sync, enable the picker, add the key, install the post-update check
   sync [--notify]             read each ship's apps (%docket /charges through Omabit), write the picker's list
   open PROFILE DESK           focus that app's window, or open it
   doctor [--notify]           check every Omarchy feature this layer relies on (exit 1 if any failed)
@@ -201,9 +201,14 @@ def collector(*args):
         raise LayerError("Omabit's urbit-collector was not found; is the Omabit plugin installed?")
     result = run([str(COLLECTOR), *args], timeout=60)
     try:
-        return json.loads(result.stdout)
+        data = json.loads(result.stdout)
     except ValueError:
-        raise LayerError(f"urbit-collector {args[0]} failed (exit {result.returncode})") from None
+        data = None
+    partial = (args == ('inventory',) and result.returncode == 1 and isinstance(data, dict)
+               and data.get('complete') is False and isinstance(data.get('connections'), list))
+    if data is None or (result.returncode and not partial):
+        raise LayerError(f"urbit-collector {args[0]} failed (exit {result.returncode})")
+    return data
 
 
 def pick_enrollment(ship, name, rows):
@@ -284,7 +289,7 @@ def ship_apps(entry, enrollment, charges, config):
 def validate_config(config):
     config = {**DEFAULT_CONFIG, **(config or {})}
     ships = config.get("ships")
-    if not isinstance(ships, list) or not ships:
+    if not isinstance(ships, list) or (not ships and config.get('fleet') is not True):
         raise LayerError(f"no ships in {CONFIG}")
     seen = set()
     for entry in ships:
@@ -314,7 +319,10 @@ def picker(config, state):
                           apps=[dict(desk=d, title=apps[d]['title'],
                                      glyph=apps[d].get('glyph') or DESK_GLYPHS.get(d, DEFAULT_GLYPH))
                                 for d in desks if d != 'landscape' and d not in config['hide']]))
-    return {'ships': ships}
+        if 'status' in record:
+            ships[-1]['status'] = record['status']
+    return {'ships': ships, 'fleet': config.get('fleet') is True,
+            'desktop': any('status' not in tab for tab in ships)}
 
 
 def cmd_sync(args):
@@ -322,7 +330,7 @@ def cmd_sync(args):
     previous = load_json(STATE, {})
     state, report, failures = {}, [], []
     try:
-        rows = collector("ships")
+        rows = collector("ships") if config["ships"] else []
     except LayerError as error:
         rows, failures = [], [str(error)]
     for entry in config["ships"]:
@@ -339,11 +347,53 @@ def cmd_sync(args):
                                        "connection_id": enrollment["id"], "synced": int(time.time()), "apps": apps}
             report.append(f"{entry['ship']}: {len(apps)} apps" + (f" (skipped {', '.join(skipped)})" if skipped else ""))
         except LayerError as error:
-            if previous.get(entry["profile"], {}).get("ship") == entry["ship"]:
-                state[entry["profile"]] = previous[entry["profile"]]  # keep the last good list
+            old = previous.get(entry["profile"], {})
+            if old.get('ship') == entry['ship'] and 'status' not in old:
+                state[entry["profile"]] = old  # keep only a desktop list
             failures.append(f"{entry['ship']}: {error}")
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    atomic_write(STATE, json.dumps(state, indent=1) + "\n")
+    if config.get('fleet') is True:
+        import fleet
+        try:
+            entries, problems = fleet.records(collector, LayerError)
+        except (LayerError, KeyError, ValueError, TypeError, AttributeError):
+            entries, problems = [], ['Cannot read Omabit fleet inventory']
+        failures.extend(problems)
+        profiles = {s['profile'] for s in config['ships']}
+        try:
+            attempts = collector('app-connections') if entries else []
+            if not isinstance(attempts, list):
+                raise LayerError('Invalid application list')
+        except LayerError:
+            attempts = None
+            failures.append('Cannot read Omabit Application Connections')
+        for entry in entries:
+            profile = entry['profile']
+            if profile in profiles:
+                raise LayerError('Fleet profile collides with an existing profile')
+            profiles.add(profile)
+            state[profile] = entry
+            if not entry.get('origins'):
+                continue
+            if attempts is None:
+                entry['status'] = 'error'
+                continue
+            try:
+                payload = fleet.docket(collector, entry, attempts)
+                if payload is None:
+                    continue
+                charges = find_charges(payload)
+                if charges is None:
+                    raise LayerError('missing charges')
+                apps, _ = ship_apps(entry, entry, charges, config)
+                entry.update(apps=apps, status='ready', synced=int(time.time()))
+            except Exception:
+                # Do not print HTTP bodies, credentials or errors from Secret Service.
+                entry['status'] = 'error'
+                failures.append(f"{entry['label']}: check Application Connections and sync again")
+        config = dict(config, ships=config['ships'] + entries)
+        report.append(f'Fleet: {len(entries)} ships')
+    STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    atomic_write(STATE, json.dumps(state, indent=1) + "\n", 0o600)
     atomic_write(UI_FILE, json.dumps(picker(config, state), ensure_ascii=False), 0o600)
     for line in report + [f"FAILED {line}" for line in failures]:
         print(line)
@@ -378,10 +428,19 @@ def cmd_open(args):
         raise LayerError(f"{args.desk} is not in the synced app list for {args.profile}; run Setup › Sync apps")
     import receiver, ship_window, hashlib
     try:
-        session = receiver.lookup(args.profile, record['origin'], record['ship'])
+        if 'binding' in record:
+            import fleet
+            if record['profile'] != args.profile:
+                raise LayerError('Fleet profile changed')
+            session = fleet.session(collector, record)
+        else:
+            session = receiver.lookup(args.profile, record['origin'], record['ship'])
     except Exception:
         raise LayerError('Cannot verify Omabit sign-in. Check the keyring, ship and connection.') from None
-    profile = 'urbit-' + hashlib.sha256((args.profile+':'+args.desk+':'+record['origin']).encode()).hexdigest()[:20]
+    identity = ':'.join((args.profile, args.desk, record['origin']))
+    if 'binding' in record:
+        identity += ':' + record['request_id']
+    profile = 'urbit-' + hashlib.sha256(identity.encode()).hexdigest()[:20]
     expected = window_class(record['origin']+'/~/host',profile) if session else app['class']
     for window in hypr_clients():
         address = str(window.get("address", ""))
@@ -474,8 +533,11 @@ def default_config_from_omabit():
 
 
 def cmd_setup(args):
-    if not CONFIG.exists():
-        config = default_config_from_omabit()
+    if not CONFIG.exists() or args.fleet:
+        if args.fleet:
+            config = validate_config(dict(load_json(CONFIG, {}), fleet=True))
+        else:
+            config = default_config_from_omabit()
         atomic_write(CONFIG, json.dumps(config, indent=2, ensure_ascii=False) + "\n")
         print(f"wrote {CONFIG}; edit it to rename, reorder or remove ships, then run sync")
     config = validate_config(load_json(CONFIG, {}))
@@ -484,7 +546,8 @@ def cmd_setup(args):
         validate_config(config)
         atomic_write(CONFIG, json.dumps(config, indent=2, ensure_ascii=False) + "\n")
     status = cmd_sync(argparse.Namespace(notify=False))
-    if not any(s['apps'] for s in load_json(UI_FILE, {})['ships']):
+    tabs = load_json(UI_FILE, {})['ships']
+    if not any(s['apps'] or s.get('status') for s in tabs):
         raise LayerError('No apps available; keeping existing shortcut')
     if run(['omarchy', 'plugin', 'enable', PLUGIN_ID]).returncode:
         raise LayerError('Cannot enable Urbit picker')
@@ -566,14 +629,18 @@ def doctor_checks():
     check("Omarchy focus command still uses this dispatch", _contains(focus_app, "hl.dsp.focus"), focus_app)
     check("Chromium available", shutil.which("chromium"))
     try:
-        enrolled = {r.get("ship") for r in collector("ships")}
+        enrolled = {r.get("ship") for r in collector("ships")} if config.get('ships') else set()
         missing = [s["ship"] for s in config.get("ships", []) if s.get("ship") not in enrolled]
         check("Omabit knows the configured ships", not missing, ", ".join(missing))
     except LayerError as error:
         check("Omabit knows the configured ships", False, str(error))
     state = load_json(STATE, {})
-    age = min((v.get("synced", 0) for v in state.values()), default=0)
-    check("app list synced", state, f"oldest sync {time.strftime('%Y-%m-%d %H:%M', time.localtime(age))}" if age else "never")
+    if config.get('fleet') is True:
+        discovered = [v for v in state.values() if 'status' in v]
+        check('fleet inventory', discovered, f'{len(discovered)} found; '
+              f"{sum(v['status'] == 'ready' for v in discovered)} synced")
+    age = min((v['synced'] for v in state.values() if 'synced' in v), default=0)
+    check("app list synced", age, f"oldest sync {time.strftime('%Y-%m-%d %H:%M', time.localtime(age))}" if age else "never")
     if SELF.parent.parent.name == "plugins":
         result = run(["omarchy", "plugin", "validate", str(SELF.parent)], timeout=15)
         check("plugin folder valid", result.returncode == 0, (result.stderr or "").strip()[:200])
@@ -596,6 +663,7 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("setup")
     p.add_argument("--key")
+    p.add_argument("--fleet", action="store_true", help="include running Omabit fleet ships on each sync")
     p = sub.add_parser("sync")
     p.add_argument("--notify", action="store_true")
     p = sub.add_parser("open")

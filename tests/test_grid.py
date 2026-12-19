@@ -8,3 +8,10 @@ class Layout(unittest.TestCase):
         self.assertIn('Lab (WIP)',q)
         self.assertIn('Qt.Key_1',q)
         self.assertIn('headerFocus',q)
+
+    def test_fleet_controls(self):
+        q = (Path(__file__).resolve().parents[1]/'UrbitApps.qml').read_text()
+        self.assertIn('thelifeandtimes.omabit.monitor', q.split('function launch(index)')[1].split('function run(')[0])
+        self.assertIn('positionViewAtIndex(root.shipIndex', q)
+        self.assertIn('fleet.route', q)
+        self.assertNotIn('app-fleet-connect', q)

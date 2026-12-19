@@ -10,6 +10,10 @@ Built on **[Omabit by thelifeandtimes](https://github.com/thelifeandtimes/omabit
 
 I wanted to check Tlon from the desktop I already use. A shortcut would work for one app, but which identity would it open? The grid puts the ship first, keeps each ship’s inventory separate and lets me switch without adding every app twice to my regular launcher.
 
+## Omabit fleet (opt in)
+
+Use [`setup --fleet`](docs/setup.md#fleet-discovery) to add running ships from your Omabit runners, even without a saved desktop login. **Setup → Fleet connections** opens Omabit’s own approval screen. Discovery never requests access. A remote runner’s localhost is not your desktop’s localhost.
+
 ## Three appearances, one shortcut
 
 Choose **Setup → Appearance**. The launcher remembers your choice. **Field Manual** (above) is a two-column index with inverted selection. **Illustrated** pairs the grid with a monochrome planet. **Native** is the compact default for new installs.
@@ -32,7 +36,7 @@ Offscreen QML renders with demo labels and no personal sigils. [How to choose ar
 | Enter | Open the selection or focus its existing window |
 | Esc | Clear search, go back from Appearance, or dismiss |
 
-**0.4.0 · experimental.** The original two-ship setup opened Tlon signed in on both ships. This sanitized distribution has its own receiver fingerprint; its login path was tested with synthetic credentials, not a fresh live grant. Lab is a disabled placeholder. No automatic background sync or renewal.
+**Experimental.** The original two-ship setup opened Tlon signed in on both ships. This sanitized distribution has its own receiver fingerprint; its login path was tested with synthetic credentials, not a fresh live grant. Lab is a disabled placeholder. No automatic background sync or renewal.
 
 > **Before installing:** Omabit sign-in grants a separate **full web-owner session**, not permission for just one app. Review [security and sign-in](SECURITY.md). Do not install over an existing connection.
 

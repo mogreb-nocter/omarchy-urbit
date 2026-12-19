@@ -9,7 +9,7 @@ dest="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins/berman.urbit"
 
 mkdir -p "$dest/i18n" "$dest/art"
 install -m 644 "$src"/art/*.png "$dest/art/"
-install -m 644 "$src/connect.py" "$dest/"
+install -m 644 "$src/connect.py" "$src/fleet.py" "$dest/"
 install -m 644 "$src/UrbitApps.qml" "$dest/UrbitApps.qml"
 install -m 644 "$src/README.md" "$dest/"
 install -m 755 "$src/urbit_layer.py" "$dest/"

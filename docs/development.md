@@ -4,7 +4,9 @@
 
 `urbit_layer.py sync` asks Omabit to read `%docket /charges`. It resolves app sites and glob bases and writes `apps.json` and a reduced `ui.json` under the local state directory. Search works from that snapshot. Opening an app is separate: match the Chromium window class exactly and focus by Hyprland address, or start a window. Chromium can omit ports from classes, so distinct profiles matter.
 
-`connect.py` is the interactive approval helper. `application-connection.json` declares the receiver files. `receiver.py` checks the handoff, stores the session and handles reconciliation. `ship_window.py` uses a private pipe, not a debugging port. No AI service is involved at runtime.
+With `fleet` enabled, `fleet.py` joins `inventory` observations to saved `runners`, then requests `app-ship-review` pinned to each runner ID and instance. Never use snapshot endpoints as desktop URLs. `connection_id` mirrors Omabit 0.6’s `collection.FleetConnectionID` for standalone instances. Its canonical field order matters. The first sync stages the binding and eligible origins so the v1 receiver can accept an explicitly approved session without a parent desktop enrollment. Subsequent syncs match `app-connections`, check `app-fleet-health`, then fetch `/~/scry/docket/charges.json` directly without proxies or redirects. Launch repeats health and receipt checks. No fleet mutation CLI is called.
+
+`connect.py` is the interactive desktop approval helper. `application-connection.json` declares the receiver files. `receiver.py` checks the handoff, stores the session and handles reconciliation. `ship_window.py` uses a private pipe, not a debugging port. No AI service is involved at runtime.
 
 ## Verify without a ship
 

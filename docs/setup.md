@@ -2,7 +2,7 @@
 
 Reference environment: Omarchy 4.6.1-1 on Hyprland with Quickshell, Omabit 0.6.0, Chromium 159.0.8154.58. Other versions may change shell APIs or window naming. Use a desktop user account, not root. Requires Python 3, Bash, a Nerd Font, `hyprctl`, `omarchy-shell` and Chromium. For optional sign-in see [security](../SECURITY.md).
 
-1. Install [Omabit](https://github.com/thelifeandtimes/omabit) separately. Enroll your ships and check that they respond through the saved desktop connections. Start with a development ship. Check Super+U is unused in your own bindings.
+1. Install [Omabit](https://github.com/thelifeandtimes/omabit) separately. For runner-managed ships see [Fleet discovery](#fleet-discovery) below. For desktop connections, enroll your ships and check that they respond through the saved desktop connections. Start with a development ship. Check Super+U is unused in your own bindings.
 2. Inspect the source and install script. Use a **fresh** plugin directory. If you have a connected build, do not overwrite it. See the upgrade procedure below.
 3. From the checkout on a standard Omarchy desktop:
 
@@ -18,6 +18,25 @@ The script copies and validates files. Setup creates missing config from Omabit 
 4. Press Super+U. Check that your intended ship is selected. Try opening an app. Without an approved connection, use ordinary browser sign-in. Optional: **Setup → Connect via Omabit**. Check the identity and address before confirming.
 
 ![Setup actions](screenshots/04-setup.png)
+
+## Fleet discovery
+
+After reviewing and copying this build with `./dev-install.sh`, run:
+
+```bash
+python3 ~/.config/omarchy/plugins/berman.urbit/urbit_layer.py setup --fleet
+```
+
+This saves `"fleet": true`. On a fresh install the manual `ships` list starts empty; an existing list stays first. Setting `fleet` to `false` returns to desktop-only discovery (keep at least one desktop entry). Changing the list does **not** revoke access. This is a new receiver generation: disconnect and reconcile old sessions before upgrading, not after.
+
+1. Open **Super+U**. Tab cycles through running instances and Setup; the strip scrolls with selection. A tab includes the runner and instance to distinguish duplicate names. Stopped and identity-pending instances and separate project inventories aren't imported. Unavailable runners cannot supply current tabs. A partial sync reports problems but still publishes the other results.
+2. If prompted, check **Ship URLs** in Omabit. SSH management does not forward a web service. Use a trusted registered public or Tailnet HTTPS DNS origin reachable from the desktop. Explicit non-default IPv4 HTTP loopback ports are supported only for a runner enrolled over a local Unix socket. No inferred LAN profiles, SSH forwards or changes to URLs. If the ship cannot be verified, check the running identity and runner capabilities (`ship-routes-v1` and `ship-route-code-v1`). **Sync apps** after any route changes, before connecting.
+3. **Setup → Fleet connections** opens Omabit’s Application Connections. Choose the exact fleet instance and Urbit Launcher. Review the helper and URL choices before choosing **Allowed** and **Connect**. This is standing permission for full web-owner access, not a read-only docket grant. Use only trusted ships and routes. The separate **Connect via Omabit** action is for saved desktop connections.
+4. Choose **Setup → Sync apps**. Fleet apps require an active, healthy grant and its matching receiver receipt. No browser-login fallback is used for fleet entries. On failure check Omabit’s recovery actions rather than repeatedly pressing Connect. **Diagnostics** reports discovery separately from successful app sync.
+
+Desktop and fleet entries can appear together, but Omabit 0.6 does not allow concurrent desktop and fleet sessions for the same ship and plugin profile, even on different origins. Resolve any outstanding attempt in Application Connections before switching. Independent fleet bindings with the same ship name are distinct.
+
+To retire access, close app windows, turn off Allowed, disconnect and reconcile in Omabit. This v1 helper does not automatically renew sessions.
 
 ## Customize
 
@@ -35,7 +54,9 @@ Use **Setup → Sync apps** after app or inventory changes. Run `setup` again fo
 - **No overlay:** check `hyprctl configerrors`, key collisions and plugin enablement. `omarchy-shell shell rescanPlugins` can refresh discovery; loaded QML may remain cached until the next desktop session.
 - **Sign-in mismatch or timeout:** stop and check Omabit Application Connections. Do not repeatedly approve or disable the fingerprint check.
 
-## Visual-only upgrade
+## Visual-only upgrade (0.3.0 to 0.4.0 only)
+
+Do not use this shortcut for fleet support: install the entire reviewed build.
 
 For a working 0.3.0 installation, use just the artwork and QML from the 0.4.0 checkout. This does not change Omabit’s pinned receiver or its manifest version. Close the launcher and run from the repository root:
 
