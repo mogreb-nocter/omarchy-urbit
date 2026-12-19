@@ -27,6 +27,8 @@ After reviewing and copying this build with `./dev-install.sh`, run:
 python3 ~/.config/omarchy/plugins/berman.urbit/urbit_layer.py setup --fleet
 ```
 
+If no instances are available on first setup, no shortcut is installed. Check runner access, start an eligible instance in Omabit and repeat the command above. If an active tab disappears during sync, selection moves to Setup; select a ship again. Same-name fleet tabs show a short profile suffix before the label so it stays visible during search. Check the full runner/instance label before typing.
+
 This saves `"fleet": true`. On a fresh install the manual `ships` list starts empty; an existing list stays first. Setting `fleet` to `false` returns to desktop-only discovery (keep at least one desktop entry). Changing the list does **not** revoke access. This is a new receiver generation: disconnect and reconcile old sessions before upgrading, not after.
 
 1. Open **Super+U**. Tab cycles through running instances and Setup; the strip scrolls with selection. A tab includes the runner and instance to distinguish duplicate names. Stopped and identity-pending instances and separate project inventories aren't imported. Unavailable runners cannot supply current tabs. A partial sync reports problems but still publishes the other results.
@@ -79,6 +81,6 @@ If you still see the old menu, `omarchy restart shell` refreshes cached QML and 
 
 ## Upgrade or remove
 
-Close app windows, disconnect and reconcile the existing launcher sessions in Omabit **before replacing the receiver or changing origins**. Preserve a copy of the old plugin until revocation is confirmed. For an upgrade, review the new version, repeat installation and verify the new fingerprint before approving again.
+Close app windows, disconnect and reconcile the existing launcher sessions in Omabit **before replacing the receiver or changing origins**. Confirm there are no unresolved attempts in Omabit Application Connections. The installer refuses any existing destination. Move the previous plugin intact outside the plugins directory only after reconciliation. Keep it as a backup. If installation fails, move the incomplete directory aside before retrying or restoring the backup. Restoring files does not restore revoked sessions. For an upgrade, review the new version, repeat installation and verify the new fingerprint before approving again.
 
 To disable the overlay and remove its binding and hook, run `python3 ~/.config/omarchy/plugins/berman.urbit/urbit_layer.py remove`. This leaves the plugin files, config and backups. Optional `remove --purge` also deletes cached app lists and browser profile data. Neither command revokes a login.

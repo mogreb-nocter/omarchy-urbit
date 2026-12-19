@@ -17,6 +17,8 @@ bash -n dev-install.sh
 TMPDIR="${TMPDIR:-$XDG_RUNTIME_DIR}" bash tests/private.sh
 ```
 
+The unit suite includes a synthetic fleet handoff through the real receipt journal and a loopback HTTP peer, docket sync, intercepted browser launch and reconciliation. It mocks the collector and key storage; it does not test real grants, remote TLS or Chromium. Use Node.js to exercise the QML refresh handlers (skipped without Node). The pin test checks source bytes against the reviewed constant; never update it just to make a test pass.
+
 The last test requires Linux, a writable private temporary directory, Chromium, `dbus-run-session`, `gnome-keyring-daemon` and `secret-tool`. It uses a disposable keyring, local synthetic server and headless browser. Do not run `tests/private.py` directly. No live owner grant is required.
 
 ## Development
