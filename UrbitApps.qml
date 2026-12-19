@@ -134,7 +134,13 @@ Item {
     root.desktopEnabled = !data || data.desktop !== false
     root.ships = data && Array.isArray(data.ships) ? data.ships : []
     const index = root.ships.findIndex(s => s.profile === current)
-    root.shipIndex = setup ? root.ships.length : Math.max(0, index)
+    // Never transfer a pending Enter to another identity on partial sync.
+    if (root.opened && current && index < 0) {
+      root.headerFocus = true
+      root.setShip(root.ships.length) // neutral Setup tab, not another ship
+    } else {
+      root.shipIndex = setup ? root.ships.length : Math.max(0, index)
+    }
     root.loaded = true
     root.syncing = false
     root.rebuild()
@@ -194,6 +200,7 @@ Item {
   }
 
   function launch(index) {
+    if (root.headerFocus) return
     var app = root.apps[index]
     if (!app) return
     if (!root.ship) {
@@ -359,7 +366,9 @@ Item {
               required property var modelData
               required property int index
               glyph: index < 2 ? String(index + 1) : ""
-              text: String(modelData.label || modelData.ship)
+              readonly property bool duplicate: !!modelData.status && root.ships.some(
+                other => other.ship === modelData.ship && other.profile !== modelData.profile)
+              text: (duplicate ? modelData.profile.slice(-6) + "  " : "") + String(modelData.label || modelData.ship)
               active: index === root.shipIndex
               onClicked: { root.headerFocus = false; root.setShip(index) }
             }
@@ -513,7 +522,7 @@ Item {
                 onPositionChanged: function(mouse) {
                   if (pointerGate.moved(cellMouse, mouse)) { root.headerFocus = false; root.selectedIndex = cell.index }
                 }
-                onClicked: root.launch(cell.index)
+                onClicked: { root.headerFocus = false; root.launch(cell.index) }
               }
             }
           }
