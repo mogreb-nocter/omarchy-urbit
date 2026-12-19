@@ -15,7 +15,7 @@ import urbit_layer as layer
 
 # Update only after reviewing a new receiver generation in Hunk.
 TARGET = dict(plugin_id='berman.urbit', profile='default',
-              artifact_sha256='7082e57c18fe042c70a6783a102620a29cb76f9deab835badb61dc5bb4b47fc2')
+              artifact_sha256='b885bbaaf6508b7da21b8e6774c6f43ec55c3e5a398ddbf612979d61e80643e2')
 
 
 def require(ok):

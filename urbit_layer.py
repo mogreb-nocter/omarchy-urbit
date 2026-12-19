@@ -92,10 +92,10 @@ class LayerError(Exception):
 
 # ---------------------------------------------------------------- small helpers
 
-def atomic_write(path, text, mode=0o644):
+def atomic_write(path, text, mode=None):
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists():
-        mode = path.stat().st_mode & 0o777
+    if mode is None:
+        mode = (path.stat().st_mode & 0o777) if path.exists() else 0o644
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix="." + path.name + ".")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
@@ -393,6 +393,9 @@ def cmd_sync(args):
         config = dict(config, ships=config['ships'] + entries)
         report.append(f'Fleet: {len(entries)} ships')
     STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if STATE_DIR.is_symlink():
+        raise LayerError('Use a private directory for launcher state, not a symbolic link')
+    STATE_DIR.chmod(0o700)
     atomic_write(STATE, json.dumps(state, indent=1) + "\n", 0o600)
     atomic_write(UI_FILE, json.dumps(picker(config, state), ensure_ascii=False), 0o600)
     for line in report + [f"FAILED {line}" for line in failures]:
@@ -548,6 +551,9 @@ def cmd_setup(args):
     status = cmd_sync(argparse.Namespace(notify=False))
     tabs = load_json(UI_FILE, {})['ships']
     if not any(s['apps'] or s.get('status') for s in tabs):
+        if config.get('fleet'):
+            raise LayerError('No fleet tabs available. Check runner access, start an eligible '
+                             'instance in Omabit and rerun setup --fleet. Shortcut unchanged.')
         raise LayerError('No apps available; keeping existing shortcut')
     if run(['omarchy', 'plugin', 'enable', PLUGIN_ID]).returncode:
         raise LayerError('Cannot enable Urbit picker')

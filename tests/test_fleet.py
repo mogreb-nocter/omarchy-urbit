@@ -48,7 +48,8 @@ class Fleet(unittest.TestCase):
             rid = runner['runner_id']
             self.assertEqual(args[2:], ('--expected-runner-id', rid, 'app-ship-review', '--instance', 'demo'))
             binding = dict(runner_id=rid, target=dict(instance_id='demo'), ship='~zod', continuity='a'*64)
-            routes = [dict(network='local', enabled=True, scope=rid, origin='http://127.0.0.1:8123')]
+            routes = [dict(network='local', enabled=True, scope=rid,
+                           origin=getattr(self, 'origin', 'http://127.0.0.1:8123'))]
             return dict(routes=dict(runner_id=rid, record=dict(binding=binding),
                                     registry=dict(binding=binding, routes=routes)))
         self.fail(f'Unexpected collector operation: {args}')
@@ -57,6 +58,130 @@ class Fleet(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             layer.cmd_sync(argparse.Namespace(notify=False))
         return json.loads(layer.STATE.read_text()), json.loads(layer.UI_FILE.read_text())['ships']
+
+    def test_upgrade_tightens_cached_metadata(self):
+        layer.STATE_DIR.chmod(0o755)
+        for p in (layer.STATE, layer.UI_FILE):
+            p.write_text('{}')
+            p.chmod(0o644)
+        self.sync()
+        self.assertEqual([p.stat().st_mode & 0o777 for p in
+                          (layer.STATE_DIR, layer.STATE, layer.UI_FILE)], [0o700, 0o600, 0o600])
+
+    def test_empty_fleet_setup_gives_recovery_steps(self):
+        layer.CONFIG.unlink()
+        self.rows.clear()
+        with contextlib.redirect_stdout(io.StringIO()), patch.object(layer, 'install_bind') as bind:
+            with self.assertRaisesRegex(layer.LayerError, 'setup --fleet'):
+                layer.cmd_setup(argparse.Namespace(fleet=True, key=None))
+            bind.assert_not_called()
+
+    def test_installer_stops_before_replacing_existing_receiver(self):
+        import os
+        import subprocess
+        dest = layer.STATE_DIR / 'omarchy/plugins/berman.urbit'
+        dest.mkdir(parents=True)
+        old = dest / 'receiver.py'
+        old.write_text('previous generation')
+        script = Path(__file__).resolve().parents[1] / 'dev-install.sh'
+        result = subprocess.run(['bash', str(script)], capture_output=True, text=True,
+                                env=dict(os.environ, XDG_CONFIG_HOME=str(layer.STATE_DIR)))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('disconnect', result.stderr)
+        self.assertEqual(list(dest.iterdir()), [old])
+        self.assertEqual(old.read_text(), 'previous generation')
+
+    def test_fleet_handoff_to_loopback_docket_and_launch(self):
+        import datetime as dt
+        import http.server
+        import secrets
+        import threading
+        import receiver
+        import ship_window
+
+        base = layer.STATE_DIR
+        self.enterContext(patch.multiple(receiver, ROOT=base, DIR=base/'connections',
+                                         BOOK=base/'connections/receipts.json'))
+        vault = {}
+
+        def key(rid, action='lookup', data=b''):
+            if action == 'store':
+                vault[rid] = json.loads(data)
+            elif action == 'clear':
+                vault.pop(rid, None)
+            else:
+                return vault.get(rid)
+
+        self.enterContext(patch.object(receiver, 'key', key))
+        value = secrets.token_hex(16)
+        charge = dict(title='Demo', href=dict(site='/demo/'), chad=dict(site=None))
+
+        class Peer(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                cookie = self.headers.get('Cookie')
+                if self.path == '/~/host' and not cookie:
+                    body = b'~zod'
+                elif cookie != 'urbauth-~zod=' + value:
+                    return self.send_error(403)
+                elif self.path == '/~/name':
+                    body = b'~zod'
+                elif self.path == '/~/scry/docket/charges.json':
+                    body = json.dumps(dict(initial=dict(demo=charge))).encode()
+                else:
+                    return self.send_error(404)
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = self.enterContext(http.server.HTTPServer(('127.0.0.1', 0), Peer))
+        thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        origin = f'http://127.0.0.1:{server.server_port}'
+        self.origin = origin
+        records, tabs = self.sync()
+        profile = tabs[1]['profile']
+        record = records[profile]
+        expires = dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=1)
+        session = dict(ship='~zod', origin=origin, cookie_name='urbauth-~zod',
+                       cookie_value=value, expires=expires.isoformat())
+        target = dict(plugin_id='berman.urbit', profile='default')
+        ids = dict(request_id='b'*32, connection_id=record['connection_id'])
+        offer = dict(version=1, **target, **ids)
+        result = receiver.handle(receiver.encode(dict(offer, session=session)), False)
+        self.assertEqual(result['status'], 'accepted')
+        self.health = 'healthy'
+        self.attempts = [dict(**ids, target=target, phase='connected', archived=False,
+                              origin=origin, ship='~zod', revision=3,
+                              fleet=dict(version=1, request=dict(binding=record['binding'])))]
+        self.assertEqual(self.sync()[1][1]['status'], 'ready')
+        args = argparse.Namespace(profile=profile, desk='demo')
+        with patch.object(layer, 'hypr_clients', return_value=[]), patch.object(ship_window, 'show') as show:
+            layer.cmd_open(args)
+            self.assertEqual(show.call_args.args[:2], (session, origin + '/demo/'))
+            cleanup = dict(offer, ship='~zod', origin=origin, action='reconcile')
+            self.assertEqual(receiver.handle(receiver.encode(cleanup), True)['outcome'], 'removed')
+            self.assertFalse(vault)
+            with self.assertRaises(layer.LayerError):
+                layer.cmd_open(args)
+            show.assert_called_once()
+        for path in (layer.STATE, layer.UI_FILE, receiver.BOOK):
+            self.assertNotIn(value, path.read_text())
+
+    def test_reviewed_receiver_pin_matches_sources(self):
+        import connect
+        import hashlib
+        root = Path(__file__).resolve().parents[1]
+        manifest = json.loads((root / 'application-connection.json').read_bytes())
+        digest = hashlib.sha256(b'omabit-python-receiver-v1\0' + manifest['entry'].encode() + b'\0')
+        for name in sorted(manifest['files']):
+            file_hash = hashlib.sha256((root / name).read_bytes()).hexdigest()
+            digest.update(name.encode() + b'\0' + file_hash.encode() + b'\0')
+        self.assertEqual(digest.hexdigest(), connect.TARGET['artifact_sha256'])
 
     def test_partial_inventory_never_adopts_ssh_localhost(self):
         self.assertTrue(layer.validate_config({'ships': [{'ship': '~zod', 'profile': 'zod'}]})['ships'])

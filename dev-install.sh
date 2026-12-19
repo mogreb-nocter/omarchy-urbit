@@ -7,7 +7,12 @@ set -euo pipefail
 src="$(cd "$(dirname "$0")" && pwd)"
 dest="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins/berman.urbit"
 
-mkdir -p "$dest/i18n" "$dest/art"
+mkdir -p "$(dirname "$dest")"
+if ! mkdir -- "$dest"; then
+  printf '%s\n' 'Fresh plugin directory required. Close windows, disconnect and reconcile old sessions in Omabit, then move the previous plugin outside the plugins directory. See docs/setup.md.' >&2
+  exit 1
+fi
+mkdir "$dest/i18n" "$dest/art"
 install -m 644 "$src"/art/*.png "$dest/art/"
 install -m 644 "$src/connect.py" "$src/fleet.py" "$dest/"
 install -m 644 "$src/UrbitApps.qml" "$dest/UrbitApps.qml"
