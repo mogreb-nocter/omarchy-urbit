@@ -1,5 +1,11 @@
 # Changes
 
+## 0.5.0 — Fleet discovery (unreleased)
+
+- Optional Omabit runner inventory and independently approved fleet sessions. Thanks @wundrellama (#1).
+- **New receiver for all installs**, even desktop only. Follow [upgrade instructions](docs/setup.md#upgrade-or-remove) before replacing files.
+- Preserve identity across refreshes, tighten cache permissions and refuse in-place installation.
+
 ## 0.4.0 — Appearances
 
 - Choose Native, Illustrated or Field Manual in Setup. Selection persists locally.

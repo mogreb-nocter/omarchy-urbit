@@ -66,26 +66,41 @@ def key(rid,action='lookup',data=b''):
     if action=='lookup': return json.loads(raw,object_pairs_hook=unique)
 
 
+def parse_origin(origin):
+    u = urllib.parse.urlsplit(origin)
+    if u.scheme == 'http':
+        require(ipaddress.IPv4Address(u.hostname).is_loopback and u.port and u.port != 80)
+        require(origin == f'http://{u.hostname}:{u.port}')
+    else:
+        # Fleet HTTPS: canonical DNS names only. No userinfo, path or ambient proxy.
+        require(u.scheme == 'https' and u.hostname and len(u.hostname) <= 253)
+        require(re.fullmatch(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*', u.hostname))
+        require(not u.hostname.endswith('.localhost') and u.port not in (0, 443))
+        require(origin == 'https://' + u.hostname + (f':{u.port}' if u.port else ''))
+    return u
+
+
+def connection(u):
+    client = http.client.HTTPSConnection if u.scheme == 'https' else http.client.HTTPConnection
+    return client(u.hostname, u.port, timeout=4)
+
+
 def validate(s):
     require(type(s) is dict and set(s)=={'origin','ship','cookie_name','cookie_value','expires'})
     require(all(type(v) is str for v in s.values()))
-    require(re.fullmatch(r'~[a-z]{3,6}(?:-[a-z]{6}){0,7}',s['ship']))
+    require(4 <= len(s['ship']) <= 128 and re.fullmatch(r'~[a-z]+(?:--?[a-z]+)*', s['ship']))
     require(s['cookie_name']=='urbauth-'+s['ship'] and re.fullmatch(r'[a-zA-Z0-9._~-]{1,4096}',s['cookie_value']))
     require(re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)',s['expires']))
     expires=datetime.datetime.fromisoformat(s['expires'])
     now=datetime.datetime.now(datetime.timezone.utc)
     require(now < expires <= now+datetime.timedelta(days=30))
-    u=urllib.parse.urlsplit(s['origin'])
-    # This desktop uses explicit loopback tunnels. Never accept LAN or remote routes.
-    require(u.scheme=='http' and ipaddress.IPv4Address(u.hostname).is_loopback and u.port and u.port!=80)
-    require(s['origin']==f'http://{u.hostname}:{u.port}')
-    return u
+    return parse_origin(s['origin'])
 
 
 def verify(s):
     u=validate(s)
     for path in ('/~/host','/~/name'):
-        conn=http.client.HTTPConnection(u.hostname,u.port,timeout=3)
+        conn=connection(u)
         try:
             headers={'Accept':'text/plain'}
             if path=='/~/name': headers['Cookie']=s['cookie_name']+'='+s['cookie_value']
@@ -97,6 +112,14 @@ def verify(s):
 
 def matches(row,origin,ship):
     return row['origin']==origin and row['ship']==ship
+
+
+def accepts(record, session, connection_id):
+    if record.get('connection_id') != connection_id or record['ship'] != session['ship']:
+        return False
+    if 'binding' in record:
+        return session['origin'] in record['origins']
+    return session['origin'].startswith('http://') and record['origin'] == session['origin']
 
 
 def handle(raw,reconcile):
@@ -127,7 +150,7 @@ def handle(raw,reconcile):
             return binding|dict(status='reconciled',outcome=row['outcome'])
         s=obj['session']; validate(s)
         entries=json.loads((ROOT/'apps.json').read_bytes())
-        names=[k for k,v in entries.items() if matches(v,s['origin'],s['ship']) and v.get('connection_id')==obj['connection_id']]
+        names=[k for k,v in entries.items() if accepts(v, s, obj['connection_id'])]
         require(len(names)==1 and rid not in book and len(book)<4096)
         require(not any('outcome' not in x and (x['origin']==s['origin'] or x.get('local')==names[0]) for x in book.values()))
         verify(s); require(key(rid) is None)
@@ -137,12 +160,15 @@ def handle(raw,reconcile):
         return binding|dict(status='accepted')
 
 
-def lookup(profile,origin,ship):
+def lookup(profile,origin,ship,request_id=None,connection_id=None):
     with locked() as book:
         for rid,row in book.items():
             if 'outcome' in row or row['local']!=profile: continue
             require(row['ready'] and matches(row,origin,ship) and re.fullmatch('[a-f0-9]{32}',rid))
-            require(json.loads((ROOT/'apps.json').read_bytes())[profile]['connection_id']==row['connection_id'])
+            if request_id is not None:
+                require(rid == request_id and row['connection_id'] == connection_id)
+            else:
+                require(json.loads((ROOT/'apps.json').read_bytes())[profile]['connection_id']==row['connection_id'])
             s=key(rid); require(digest(s)==row['hash'] and matches(s,origin,ship)); verify(s)
             return s
 

@@ -1,3 +1,8 @@
 {
-  "tooltip": "Urbit apps"
+  "tooltip": "Urbit apps",
+  "fleet.connections": "Fleet connections",
+  "fleet.route": "Check Ship URLs in Omabit, then sync.",
+  "fleet.unverified": "Could not verify ship. Check Omabit.",
+  "fleet.connect": "Setup → Fleet connections, then sync.",
+  "fleet.error": "Check fleet connection and sync again."
 }

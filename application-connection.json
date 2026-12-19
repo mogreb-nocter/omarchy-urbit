@@ -7,6 +7,7 @@
     "manifest.json",
     "application-connection.json",
     "receiver.py",
+    "fleet.py",
     "ship_window.py",
     "urbit_layer.py"
   ]
