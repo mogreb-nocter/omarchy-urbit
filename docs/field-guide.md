@@ -10,7 +10,7 @@ The first choice is **what** you are working on. Search filters immediately. New
 
 ![Workbench](screenshots/03-workbench.png)
 
-The second choice is **what to do**. Agent starts a coding session after confirmation. Edit opens the files directly. Push changes local ships, not Git. Open checks the served page before opening an isolated window. Power acts on the pair and changes with observed state; unknown is not stopped. Esc returns to the previous query and selection. See [operations and recovery](lab.md) before touching a ship.
+The second choice is **what to do**. Agent opens the selected Omarchy coding tool in the project. Edit opens the files directly. Push changes local ships, not Git. Open checks the served page before opening an isolated window. Power acts on the pair and changes with observed state; unknown is not stopped. Esc returns to the previous query and selection. See [operations and recovery](lab.md) before touching a ship.
 
 ### Visual contract
 

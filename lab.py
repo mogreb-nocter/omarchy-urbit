@@ -749,9 +749,41 @@ def launch(argv, folder):
     return dict(launched=True, message='Opening')
 
 
+def agent_notice(text):
+    try:
+        return subprocess.run(['notify-send', 'Urbit Lab', text], timeout=2,
+                              stderr=subprocess.DEVNULL).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def agent_start():
-    if input('Verified Hermes uses a local model with no cloud fallback? Type local to start, Enter to cancel: ').strip() == 'local':
-        os.execlp('hermes', 'hermes', 'chat', '--tui')
+    # Read the selection, not Omarchy's automatic tool-approval flags.
+    try:
+        agent = subprocess.check_output(['omarchy-default-agent'], text=True, timeout=3).strip()
+    except (OSError, subprocess.SubprocessError):
+        agent = ''
+    commands = {
+        'hermes': ['hermes', 'chat', '--tui'],
+        'local': ['omarchy-agent', '--inline', '--agent', 'local'],
+        'ori': ['ori', 'code'],
+        'openclaw': ['omarchy-launch-openclaw', '--tui'],
+    }
+    direct = ('claude', 'pi', 'codex', 'opencode', 'omp', 'agy', 'grok', 'copilot', 'crush',
+              'cursor-agent', 'muse', 'kimi', 'qwen', 'dsh', 'mcode', 'freebuff', 'kilo', 'devin', 'amp')
+    argv = [agent] if agent in direct else commands.get(agent)
+    if not argv or not shutil.which(argv[0]) or (agent == 'local' and not shutil.which('pi')):
+        agent_notice('Choose an installed default agent in Omarchy first.')
+        return 1
+    marker = Path(os.getenv('XDG_STATE_HOME') or HOME/'.local/state')/'urbit-lab'/'.agent-notified'
+    try:
+        if not marker.exists() and agent_notice('Agent opens your Omarchy default in this project. '
+                                                'Model and privacy settings come from your agent.'):
+            marker.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            marker.touch(mode=0o600, exist_ok=False)
+    except OSError:
+        pass  # Desktop notifications and writable state are optional.
+    os.execvp(argv[0], argv)
     return 0
 
 

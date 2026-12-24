@@ -199,13 +199,26 @@ class Lab(unittest.TestCase):
         self.assertEqual(argv[-1], 'agent-start')
         self.assertNotIn('omarchy-agent', argv)
 
-    def test_agent_requires_local_confirmation(self):
-        with patch('builtins.input', return_value=''), patch('lab.os.execlp') as start:
-            lab.agent_start()
+    def test_agent_follows_default_notifies_once(self):
+        with patch('builtins.input', side_effect=AssertionError), patch('lab.subprocess.check_output',
+                side_effect=['hermes', 'claude', 'pi', 'local']) as select, patch('lab.os.execvp') as start, \
+                patch('lab.subprocess.run') as notice, patch('lab.shutil.which', return_value='/usr/bin/tool'):
+            notice.return_value.returncode = 0
+            for argv in (['hermes', 'chat', '--tui'], ['claude'], ['pi'],
+                         ['omarchy-agent', '--inline', '--agent', 'local']):
+                lab.agent_start()
+                start.assert_called_with(argv[0], argv)
+            self.assertEqual(select.call_count, 4)
+            notice.assert_called_once()
+            self.assertIn('Omarchy', notice.call_args.args[0][-1])
+
+    def test_agent_never_guesses_or_runs_arbitrary_defaults(self):
+        with patch('lab.subprocess.check_output', side_effect=['', '../../x', 'claude']), \
+                patch('lab.os.execvp') as start, patch('lab.shutil.which', return_value=None), \
+                patch('lab.subprocess.run'):
+            for _ in range(3):
+                self.assertEqual(lab.agent_start(), 1)
             start.assert_not_called()
-        with patch('builtins.input', return_value='local'), patch('lab.os.execlp') as start:
-            lab.agent_start()
-            start.assert_called_once_with('hermes','hermes','chat','--tui')
 
     def test_scaffold_is_complete_and_runnable(self):
         text = [p for p in self.folder.rglob('*') if p.is_file()]
