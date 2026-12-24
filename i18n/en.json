@@ -4,5 +4,7 @@
   "fleet.route": "Check Ship URLs in Omabit, then sync.",
   "fleet.unverified": "Could not verify ship. Check Omabit.",
   "fleet.connect": "Setup → Fleet connections, then sync.",
-  "fleet.error": "Check fleet connection and sync again."
+  "fleet.error": "Check fleet connection and sync again.",
+  "lab.tab": "Lab",
+  "lab.noMatch": "No matching apps"
 }

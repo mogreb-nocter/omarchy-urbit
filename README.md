@@ -1,6 +1,6 @@
 # Urbit for Omarchy
 
-**Super+U → choose a ship → open an app.** No detour through Landscape, no extra entries in Super+Space. This is an experimental desktop plugin, not a new Urbit client or a ship installer.
+**Super+U → choose a ship → open an app.** No detour through Landscape, no extra entries in Super+Space. This is an experimental desktop plugin, not a new Urbit client. The optional Lab delegates fake-ship management to Omabit.
 
 ![Field Manual in Flexoki Light — a two-column index with Tlon selected](docs/screenshots/01-daily.png)
 
@@ -24,21 +24,31 @@ Choose **Setup → Appearance**. The launcher remembers your choice. **Field Man
 
 Offscreen QML renders with demo labels and no personal sigils. [How to choose artwork and add a local sigil](docs/appearance.md).
 
+## Lab · local development preview
+
+**Super+U → Lab** lists local projects. Pick one for Agent, Edit, Push, Open and ship controls. New app creates a Git folder and asks before starting two disposable ships. [Requirements, writes and recovery](docs/lab.md).
+
+![Field Manual Lab with a local example project](docs/screenshots/03-lab.png)
+
+![The hello workbench with two reachable local ships](docs/screenshots/03-workbench.png)
+
+[Field guide: design, app anatomy and verification](docs/field-guide.md) · [Local reviewer brief](AGENTS.md)
+
 ## Using it
 
 | Key | Action |
 | --- | --- |
 | Super+U | Toggle the launcher |
 | 1 / 2 | Select the first or second ship when search is empty |
-| Tab / Shift+Tab | Cycle ships and Setup |
+| Tab / Shift+Tab | Cycle ships, Lab and Setup |
 | Arrows | Move between apps. Up from the top row selects the tabs; Left/Right switches; Down returns. |
 | Type | Filter the current tab |
-| Enter | Open the selection or focus its existing window |
+| Enter | Open a tool or launch/focus an app |
 | Esc | Clear search, go back from Appearance, or dismiss |
 
-**Experimental.** The original two-ship setup opened Tlon signed in on both ships. This sanitized distribution has its own receiver fingerprint; its login path was tested with synthetic credentials, not a fresh live grant. Lab is a disabled placeholder. No automatic background sync or renewal.
+**Experimental.** The original two-ship setup opened Tlon signed in on both ships. This sanitized distribution has its own receiver fingerprint; its login path was tested with synthetic credentials, not a fresh live grant. No automatic background sync or renewal.
 
-> **Before installing:** Omabit sign-in grants a separate **full web-owner session**, not permission for just one app. Review [security and sign-in](SECURITY.md). Do not install over an existing connection.
+> **Before installing:** Omabit sign-in grants a separate **full web-owner session**, not permission for just one app. Review [security and sign-in](SECURITY.md). Do not install over an existing connection. If you already have the matching 0.5.0 receiver, see [Lab-only update](docs/setup.md#lab-only-update).
 
 - [Installation, configuration, troubleshooting and removal](docs/setup.md)
 - [How it works, tests and planned experiments](docs/development.md)

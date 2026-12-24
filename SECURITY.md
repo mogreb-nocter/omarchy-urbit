@@ -18,4 +18,8 @@ Fleet mode is opt-in and uses Omabit’s Application Connections pane, not the d
 
 A fleet offer must match a synced connection ID (runner, instance, ship and pier continuity) and an enabled supported origin. This adds HTTPS DNS origins for public/Tailnet routes with normal certificate verification and Secure browser cookies. Local HTTP requires a matching Unix runner, not SSH. Sync and launch ask Omabit to verify the exact attempt revision, grant, installed artifact, current binding and network eligibility before using the local receipt. Health is checked at use, not continuously inside an already open window. The launcher does not request login codes, issue grants, start tunnels, change route settings or renew sessions. Discovery saves nonsecret ship and route metadata locally; do not publish it.
 
-Do not attach unredacted diagnostics, receipts, addresses, cookies or config to public issues. Report sensitive findings privately to the maintainer.
+## Lab is separate from sign-in
+
+Lab is trusted local code, not a sandbox. Only use trusted workspaces and synthetic data. Agent opens the configured coding CLI in the selected folder. Check its provider before sharing code. Editing does not require a runner. Check and Push write to disposable Gall desks. Start and Stop change local resources; neither revokes access or deletes data.
+
+Lab uses the local Omabit operator CLI and bounded rootless container logs. Direct HTTP uses the observed loopback port, verifies the ship before and after login, disables proxies and redirects, and holds cookies in memory. Open starts a separate Chromium profile, not an owner-session handoff. Never publish a manifest or private receipts. Existing projects may already have login fields in Git history. See [Lab](docs/lab.md).

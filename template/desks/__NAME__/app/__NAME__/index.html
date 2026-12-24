@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>__NAME__</title>
+<style>
+  :root { color-scheme: light dark; font: 16px/1.5 ui-monospace, monospace; }
+  body { max-width: 34rem; margin: 12vh auto; padding: 0 1.5rem; }
+  header { display: flex; justify-content: space-between; border-bottom: 3px double; padding-bottom: .5rem; }
+  h1 { font-size: 1rem; margin: 0; }
+  input { font: inherit; width: 100%; box-sizing: border-box; margin: 1.5rem 0; padding: .5rem;
+          border: 1px solid; background: none; color: inherit; }
+  ul { list-style: none; padding: 0; }
+  li { display: flex; justify-content: space-between; padding: .25rem 0; border-bottom: 1px solid #8884; }
+  button { font: inherit; border: 0; background: none; color: inherit; cursor: pointer; }
+</style>
+<header><h1>__NAME__</h1><span id="ship"></span></header>
+<form><input name="entry" placeholder="Add something and press Enter" autocomplete="off" autofocus></form>
+<ul></ul>
+<script>
+  const app = '__NAME__', list = document.querySelector('ul'), form = document.querySelector('form')
+  const channel = `/~/channel/${Date.now()}-${Math.random().toString(16).slice(2)}`
+  let id = 0, ship
+  const send = message => fetch(channel, { method: 'PUT', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify([{ id: ++id, ship, app, ...message }]) })
+  const act = json => send({ action: 'poke', mark: app + '-action', json })
+
+  function draw(entries) {
+    list.replaceChildren(...entries.map(text => {
+      const row = document.createElement('li'), remove = document.createElement('button')
+      row.textContent = text
+      remove.textContent = '×'
+      remove.title = 'Remove'
+      remove.onclick = () => act({ del: text })
+      row.append(remove)
+      return row
+    }))
+  }
+  form.onsubmit = event => {
+    event.preventDefault()
+    const text = form.entry.value.trim()
+    if (text) act({ add: text })
+    form.reset()
+  }
+  ;(async () => {
+    const name = (await (await fetch('/~/name')).text()).trim()
+    document.querySelector('#ship').textContent = name
+    ship = name.slice(1)
+    await send({ action: 'subscribe', path: '/entries' })
+    // The ship sends the list now, and again after every change.
+    new EventSource(channel).onmessage = event => {
+      const { id: seen, json, response } = JSON.parse(event.data)
+      if (response === 'diff') draw(json)
+      fetch(channel, { method: 'PUT', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify([{ id: ++id, action: 'ack', 'event-id': Number(event.lastEventId) }]) })
+    }
+  })()
+</script>
+</html>

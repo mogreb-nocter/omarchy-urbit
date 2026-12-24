@@ -34,6 +34,18 @@ Item {
   readonly property string script: decodeURIComponent(String(Qt.resolvedUrl("urbit_layer.py")).replace(/^file:\/\//, ""))
   readonly property var ship: shipIndex < ships.length ? ships[shipIndex] : null
 
+  // After the ship tabs: Lab, then Setup. Neither is a ship profile.
+  readonly property bool inLab: shipIndex === ships.length
+  readonly property string launcher: script.slice(0, script.lastIndexOf("/") + 1) + "launch.py"
+  readonly property string labHelper: script.slice(0, script.lastIndexOf("/") + 1) + "lab.py"
+  property var labNames: []
+  property string bench: ""
+  property string labPower: ""
+  property string labMessage: ""
+  property string savedFilter: ""
+  property int savedIndex: 0
+  readonly property var labItems: labTools()
+
   // Only a layout key is persisted. The private identity registry is never rewritten.
   readonly property var styles: ["native", "illustrated", "manual"]
   property string layout: "native"
@@ -47,7 +59,7 @@ Item {
   readonly property int available: gridWidth - rail
   readonly property var identity: ship && Object.prototype.hasOwnProperty.call(identities,ship.ship) ? identities[ship.ship] : null
   readonly property string sigil: identity && /^~[a-z]{3,6}(-[a-z]{6})*$/.test(ship.ship) ? "file://" + stateDir + "/identity/" + ship.ship + ".png" : ""
-  readonly property string plate: !ship ? "plate-2" : identity === "wire" ? "plate-1" : "plate-0"
+  readonly property string plate: inLab ? "plate-lab" : !ship ? "plate-2" : identity === "wire" ? "plate-1" : "plate-0"
   readonly property color ink: Commons.Color.menu.text
   readonly property color paper: Commons.Color.menu.background
   readonly property color rule: Util.alpha(ink, 0.24)
@@ -57,7 +69,7 @@ Item {
   readonly property int cellGutter: Style.spacing.sm
   readonly property int iconSize: Style.space(manual ? 24 : 32)
   readonly property int cellHeight: Style.space(choosing ? 60 : manual ? 52 : nativeView ? 104 : 84)
-  readonly property int countHere: ship ? ship.apps.length : choosing ? 3 : 3 + Number(fleetEnabled) + Number(desktopEnabled)
+  readonly property int countHere: ship ? ship.apps.length : inLab ? labItems.length : choosing ? 3 : 3 + Number(fleetEnabled) + Number(desktopEnabled)
   readonly property int columns: choosing ? 1 : Math.max(1, Math.min(manual ? 2 : nativeView ? maxColumns : 3, Math.floor(available/Style.space(manual ? 172 : 110))))
   readonly property int stride: Math.max(1, Math.ceil(countHere / Math.max(1, Math.ceil(countHere / columns))))
   readonly property int pitch: Math.floor(available / stride)
@@ -99,11 +111,12 @@ Item {
   }
 
   function open(payloadJson) {
+    root.bench = ""
     root.choosing = false
     root.filterText = ""
     root.selectedIndex = 0
     root.headerFocus = false
-    root.shipIndex = 0
+    root.shipIndex = root.ships.length ? 0 : 1
     uiFile.reload()
     root.rebuild()
     root.opened = true
@@ -129,7 +142,8 @@ Item {
     var data = null
     try { data = JSON.parse(text || "{}") } catch (e) { data = null }
     const current = root.ship ? root.ship.profile : null
-    const setup = root.loaded && !root.ship && root.opened
+    const utility = root.loaded && !root.ship && root.opened
+    const wasLab = root.inLab
     root.fleetEnabled = !!data && data.fleet === true
     root.desktopEnabled = !data || data.desktop !== false
     root.ships = data && Array.isArray(data.ships) ? data.ships : []
@@ -137,13 +151,47 @@ Item {
     // Never transfer a pending Enter to another identity on partial sync.
     if (root.opened && current && index < 0) {
       root.headerFocus = true
-      root.setShip(root.ships.length) // neutral Setup tab, not another ship
+      root.setShip(root.ships.length + 1) // neutral Setup tab, not another ship
+    } else if (utility) {
+      root.shipIndex = root.ships.length + (wasLab ? 0 : 1)
     } else {
-      root.shipIndex = setup ? root.ships.length : Math.max(0, index)
+      root.shipIndex = root.ships.length ? Math.max(0, index) : 1
     }
     root.loaded = true
     root.syncing = false
     root.rebuild()
+  }
+
+  function labRequest(action) {
+    if (labJob.running) return
+    root.labMessage = action === "names" ? "Loading…" : "Busy · " + action
+    labJob.command = ["/usr/bin/python3", "-IB", root.labHelper, "menu", action].concat(root.bench ? [root.bench] : [])
+    labJob.running = true
+  }
+
+  function labBack() {
+    root.bench = ""
+    root.labMessage = ""
+    root.filterText = root.savedFilter
+    root.selectedIndex = root.savedIndex
+    root.rebuild()
+    select(0)
+  }
+
+  function labTools() {
+    if (root.bench) return [
+      {desk:"agent", title:"Agent"}, {desk:"edit", title:"Edit"},
+      {desk:"push", title:"Push"}, {desk:"open", title:"Open"},
+      {desk:"power", title:root.labPower === "stop" ? "Stop ships" : root.labPower === "up" ? "Start ships" : "Check status"}
+    ]
+    return (root.labNames || []).map(name => ({desk:"app", title:name})).concat([
+      {desk:"new", title:"New app"}, {desk:"omabit", title:"Omabit setup"}
+    ])
+  }
+
+  function bitmap(desk) {
+    if (root.inLab && root.labItems.some(tool => tool.desk === desk)) return "lab-" + desk
+    return root.bitmaps.includes(desk) ? desk : "other"
   }
 
   function rebuild() {
@@ -151,20 +199,28 @@ Item {
     Qt.callLater(function() {
       if (root.ship) shipTabs.positionViewAtIndex(root.shipIndex, ListView.Contain)
     })
-    var list = root.ship && Array.isArray(root.ship.apps) ? root.ship.apps : [
-      {desk:"connect", title:"Connect via Omabit", glyph:"\u{F033E}"},
-      {desk:"sync", title:root.syncing ? "Syncing…" : "Sync apps", glyph:"\u{F04E6}"},
-      {desk:"doctor", title:"Diagnostics"},
-      {desk:"appearance", title:"Appearance"}
-    ]
-    if (!root.ship && !root.desktopEnabled) list.shift()
-    if (!root.ship && root.fleetEnabled)
-      list.push({desk:"fleet", title:strings.t("fleet.connections", "Fleet connections")})
-    if (root.choosing) list = [
-      {desk:"native", title:"Native"},
-      {desk:"illustrated", title:"Illustrated"},
-      {desk:"manual", title:"Field Manual"}
-    ]
+    var list
+    if (root.ship) {
+      list = Array.isArray(root.ship.apps) ? root.ship.apps : []
+    } else if (root.inLab) {
+      list = root.labItems
+    } else if (root.choosing) {
+      list = [
+        {desk:"native", title:"Native"},
+        {desk:"illustrated", title:"Illustrated"},
+        {desk:"manual", title:"Field Manual"}
+      ]
+    } else {
+      list = [
+        {desk:"connect", title:"Connect via Omabit", glyph:"\u{F033E}"},
+        {desk:"sync", title:root.syncing ? "Syncing…" : "Sync apps", glyph:"\u{F04E6}"},
+        {desk:"doctor", title:"Diagnostics"},
+        {desk:"appearance", title:"Appearance"}
+      ]
+      if (!root.desktopEnabled) list.shift()
+      if (root.fleetEnabled)
+        list.push({desk:"fleet", title:strings.t("fleet.connections", "Fleet connections")})
+    }
     var needle = root.filterText.toLowerCase()
     if (needle) {
       list = list.filter(function(app) {
@@ -177,8 +233,10 @@ Item {
   }
 
   function setShip(index) {
-    var count = root.ships.length + 1
+    var count = root.ships.length + 2
     root.shipIndex = (index + count) % count
+    root.bench = ""
+    if (root.inLab) labRequest("names")
     root.choosing = false
     root.filterText = ""
     root.selectedIndex = 0
@@ -203,13 +261,40 @@ Item {
     if (root.headerFocus) return
     var app = root.apps[index]
     if (!app) return
+    if (root.inLab) {
+      if (!root.labItems.some(t => t.desk === app.desk && t.title === app.title)) return
+      if (app.desk === "omabit") {
+        root.dismiss()
+        Quickshell.execDetached(["omarchy-shell", "thelifeandtimes.omabit.monitor", "setup"])
+      } else if (app.desk === "new") {
+        root.dismiss()
+        Quickshell.execDetached(["omarchy-launch-terminal", "--dir=" + Quickshell.env("HOME"),
+                                "--", "/usr/bin/python3", "-IB", root.labHelper, "create"])
+      } else if (app.desk === "app") {
+        if (labJob.running) return
+        root.savedFilter = root.filterText
+        root.savedIndex = index
+        root.bench = app.title
+        root.labPower = ""
+        setFilter("")
+        labRequest("summary")
+      } else if (root.bench && (app.desk === "agent" || app.desk === "edit")) {
+        const argv = ["/usr/bin/python3", "-IB", root.labHelper, "menu", app.desk, root.bench]
+        root.dismiss()
+        Quickshell.execDetached(argv)
+      } else if (root.bench && !labJob.running) {
+        setFilter("")
+        labRequest(app.desk === "power" ? root.labPower || "summary" : app.desk)
+      }
+      return
+    }
     if (!root.ship) {
       if (root.choosing) {
         if (!root.styles.includes(app.desk)) return
         root.layout = app.desk
         root.saveError = false
         preference.setText(app.desk + "\n")
-        root.setShip(0)
+        root.setShip(root.ships.length ? 0 : 1)
       } else if (app.desk === "appearance") {
         root.appearance(true)
       } else if (app.desk === "fleet") {
@@ -222,13 +307,48 @@ Item {
       return
     }
     var profile = String(root.ship.profile)
-    Quickshell.execDetached(["/usr/bin/env", "python3", root.script, "open", profile, String(app.desk)])
+    Quickshell.execDetached(["/usr/bin/env", "python3", root.launcher, "open", profile, String(app.desk)])
     root.dismiss()
   }
 
   function run(command) {
     if (command === "sync") { root.syncing = true; root.rebuild() }
     Quickshell.execDetached(["/usr/bin/env", "python3", root.script, command, "--notify"])
+  }
+
+  Process {
+    id: labJob
+    stderr: SplitParser {
+      onRead: data => {
+        const stage = String(data).trim()
+        if (root.inLab && root.bench === labJob.command[5] && labJob.command[4] === "push"
+            && ["Checking", "Compiling", "Rehearsing", "Updating ~zod", "Updating ~nec", "Verifying ~zod", "Verifying ~nec"].includes(stage))
+          root.labMessage = stage
+      }
+    }
+    stdout: StdioCollector {
+      onStreamFinished: {
+        if (!root.inLab) return
+        const args = labJob.command
+        if ((args[5] || "") !== root.bench) {
+          Qt.callLater(() => { if (root.inLab && !root.bench) labRequest("names") })
+          return
+        }
+        let data = {}
+        try { data = JSON.parse(text) } catch (e) {}
+        if (args[4] === "names") {
+          const names = Array.isArray(data.names) ? data.names : []
+          if (root.labNames.length && JSON.stringify(names) !== JSON.stringify(root.labNames)) root.headerFocus = true
+          root.labNames = names
+          root.labMessage = data.names ? "" : "Unavailable"
+        } else {
+          root.labMessage = data.message || "Unavailable"
+          root.labPower = data.power || ""
+          if (data.launched) root.dismiss()
+        }
+        root.rebuild()
+      }
+    }
   }
 
   Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
@@ -288,6 +408,7 @@ Item {
         Keys.onPressed: function(event) {
           if (event.key === Qt.Key_Escape) {
             if (root.filterText) root.setFilter("")
+            else if (root.inLab && root.bench) labBack()
             else if (root.choosing) root.appearance(false)
             else root.dismiss()
           } else if (!root.filterText && event.modifiers === Qt.NoModifier && event.key >= Qt.Key_1 && event.key <= Qt.Key_2 && event.key - Qt.Key_1 < root.ships.length) {
@@ -378,19 +499,15 @@ Item {
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             spacing: Style.space(12)
-            Text {
-              anchors.verticalCenter: parent.verticalCenter
-              text: "Lab (WIP)"
-              font.family: Style.font.menuFamily
-              font.pixelSize: Style.font.body
-              color: root.ink
-              opacity: 0.46
-              visible: root.gridWidth >= Style.space(560) && root.ships.length <= 2
+            Chip {
+              active: root.inLab
+              text: strings.t("lab.tab", "Lab")
+              onClicked: { root.headerFocus = false; root.setShip(root.ships.length) }
             }
             Chip {
-              active: !root.ship
+              active: !root.ship && !root.inLab
               text: "Setup"
-              onClicked: { root.headerFocus = false; root.setShip(root.ships.length) }
+              onClicked: { root.headerFocus = false; root.setShip(root.ships.length + 1) }
             }
           }
         }
@@ -424,7 +541,7 @@ Item {
               Text {
                 anchors.horizontalCenter: parent.horizontalCenter
                 visible: root.manual
-                text: root.ship ? "FIG. " + String(root.shipIndex+1).padStart(2,"0") + "  /  PLANET" : "FIG. 03  /  SETUP"
+                text: "FIG. " + String(root.shipIndex+1).padStart(2,"0") + "  /  " + (root.ship ? "PLANET" : root.inLab ? "LAB" : "SETUP")
                 color: root.ink
                 font.family: Style.font.menuFamily
                 font.pixelSize: Style.space(11)
@@ -449,13 +566,13 @@ Item {
               color: root.ink
               textFormat: Text.PlainText
               opacity: root.filterText ? 1 : 0.74
-              text: root.saveError ? "Could not save appearance" : root.filterText || (root.ship && root.ship.status ? root.ship.label : root.choosing ? "Appearance" : "\u{F0349}  Search " + (root.ship ? "apps" : "setup"))
+              text: root.saveError ? "Could not save appearance" : root.filterText || (root.ship && root.ship.status ? root.ship.label : root.choosing ? "Appearance" : root.inLab ? (root.bench ? root.bench + " · " + root.labMessage : root.labMessage || "Search Lab") : "\u{F0349}  Search " + (root.ship ? "apps" : "setup"))
               elide: Text.ElideRight
             }
             Text {
               anchors.right: parent.right; anchors.rightMargin: Style.space(10)
               anchors.verticalCenter: parent.verticalCenter
-              text: root.filterText ? "Esc clear" : root.choosing ? "Esc back" : "Tab ⇥"
+              text: root.filterText ? "Esc clear" : (root.choosing || root.bench) ? "Esc back" : "Tab ⇥"
               color: root.ink; opacity: 0.72
               font.family: Style.font.menuFamily; font.pixelSize: Style.space(11)
             }
@@ -496,7 +613,7 @@ Item {
                 width: root.iconSize; height: width
                 color: cell.tint
                 smooth: false
-                source: Qt.resolvedUrl("art/"+(root.bitmaps.includes(cell.modelData.desk) ? cell.modelData.desk : "other")+"-32.png")
+                source: Qt.resolvedUrl("art/" + root.bitmap(cell.modelData.desk) + "-32.png")
               }
               Text {
                 x: !cell.horizontal ? 3 : root.choosing ? Style.space(18) : icon.x + icon.width + Style.space(12)
@@ -534,7 +651,7 @@ Item {
             wrapMode: Text.WordWrap
             textFormat: Text.PlainText
             text: root.filterText
-              ? strings.t("noMatch", "No apps match “%1”").arg(root.filterText)
+              ? root.inLab ? strings.t("lab.noMatch", "No matching apps") : strings.t("noMatch", "No apps match “%1”").arg(root.filterText)
               : root.ship && root.ship.status === "route" ? strings.t("fleet.route", "Check Ship URLs in Omabit, then sync.")
               : root.ship && root.ship.status === "unverified" ? strings.t("fleet.unverified", "Could not verify ship. Check Omabit.")
               : root.ship && root.ship.status === "connect" ? strings.t("fleet.connect", "Setup → Fleet connections, then sync.")

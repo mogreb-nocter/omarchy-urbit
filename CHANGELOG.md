@@ -1,5 +1,12 @@
 # Changes
 
+## Lab — preview (unreleased)
+
+- Activate Lab in Native, Illustrated and Field Manual, with keyboard search and a paired-workstation plate.
+- Choose a local manifest project, edit or open a coding agent, start or stop both ships, and check then push a frozen snapshot. No publishing or automatic permission changes.
+- Require explicit adoption for pre-existing workspaces. Keep private pending records and show partial outcomes.
+- No change to the 0.5.0 receiver or fingerprint. Read the [Lab guide](docs/lab.md) and [update notes](docs/setup.md#lab-only-update).
+
 ## 0.5.0 — Fleet discovery (unreleased)
 
 - Optional Omabit runner inventory and independently approved fleet sessions. Thanks @wundrellama (#1).

@@ -9,5 +9,6 @@ apps.json
 ui.json
 receipts.json
 connections/
+/lab/
 backups/
 chromium/

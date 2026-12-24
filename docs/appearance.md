@@ -1,6 +1,6 @@
 # Appearance
 
-Super+U → Setup → Appearance. Choose with arrows and Enter or click. Esc returns to Setup. Choosing a style returns to the first ship. One keyboard handler and one app model serve all layouts.
+Super+U → Setup → Appearance. Choose with arrows and Enter or click. Esc returns to Setup. Choosing a style returns to the first ship, or Setup if there are no ships. Lab has the same controls in all three layouts; its workstation illustration hides on narrow displays. One keyboard handler and one app model serve all layouts.
 
 - Native: compact balanced bitmap grid, no side panel (default on fresh installs).
 - Illustrated: three columns and a monochrome plate.
