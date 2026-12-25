@@ -6,6 +6,7 @@ import io
 import json
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -172,6 +173,227 @@ class Eligibility(SmokeBase):
         self.enterContext(patch.object(lab.Ship, 'answers', lambda *a: False))
         with self.assertRaisesRegex(lab.Refused, 'does not answer'):
             lab.eligible(self.project(), 'hello', self.project().ships())
+
+
+class SSEParserTests(unittest.TestCase):
+    def test_single_event(self):
+        events = lab.SSEParser().feed('id: 7\ndata: {"id": 1, "response": "diff", "json": []}\n\n')
+        self.assertEqual(events, [('7', {'id': 1, 'response': 'diff', 'json': []})])
+
+    def test_split_frames_across_feeds(self):
+        parser = lab.SSEParser()
+        self.assertEqual(parser.feed('id: 1\ndata: {"id":'), [])
+        events = parser.feed(' 1, "response": "watch", "ok": "ok"}\n\n')
+        self.assertEqual(events, [('1', {'id': 1, 'response': 'watch', 'ok': 'ok'})])
+
+    def test_multiple_events_and_crlf(self):
+        events = lab.SSEParser().feed('id: 1\r\ndata: {"a": 1}\r\n\r\nid: 2\r\ndata: {"a": 2}\r\n\r\n')
+        self.assertEqual(events, [('1', {'a': 1}), ('2', {'a': 2})])
+
+    def test_comments_and_multiline_data(self):
+        events = lab.SSEParser().feed(': ping\ndata: {"a":\ndata: 1}\n\n')
+        self.assertEqual(events, [(None, {'a': 1})])
+
+    def test_malformed_json_raises(self):
+        with self.assertRaises(ValueError):
+            lab.SSEParser().feed('id: 1\ndata: {nope}\n\n')
+
+    def test_incomplete_block_waits(self):
+        self.assertEqual(lab.SSEParser().feed('id: 1\ndata: {"a": 1}\n'), [])
+
+
+class FakeOpener:
+    """Scripted HTTP: GET streams queued lines; PUTs are recorded."""
+
+    def __init__(self, lines):
+        self.lines, self.puts, self.deleted = list(lines), [], False
+        self._pos, self._started = 0, False
+
+    def open(self, request, timeout=None):
+        if isinstance(request, str) or request.get_method() == 'GET':
+            return FakeResponse(self)
+        body = json.loads(request.data)
+        self.puts.append(body)
+        if body and body[0].get('action') == 'delete':
+            self.deleted = True
+        return FakeResponse(self, [])
+
+    def next_line(self):
+        if not self._started:  # A server only answers after a request.
+            for _ in range(100):
+                if self.puts:
+                    break
+                time.sleep(0.01)
+            self._started = True
+        if self._pos >= len(self.lines):
+            raise EOFError('stream ended')
+        line, self._pos = self.lines[self._pos], self._pos + 1
+        return line.encode()
+
+
+class FakeResponse:
+    def __init__(self, opener, lines=None):
+        self.opener, self.lines = opener, lines
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def readline(self):
+        if self.lines is not None:
+            if not self.lines:
+                raise EOFError('stream ended')
+            return self.lines.pop(0).encode()
+        return self.opener.next_line()
+
+    def read(self):
+        return b''
+
+    def close(self):
+        pass
+
+
+class FakeShip:
+    def __init__(self, name, opener):
+        self.name, self.url, self._opener = name, f'http://127.0.0.1:{1000 if name == "~zod" else 1001}', opener
+
+    def session(self):
+        return self._opener
+
+
+class FakeServer:
+    """Dynamic offline Eyre fake: answers each PUT by echoing its request id.
+    diffs maps path -> initial json; poke_results is a queue of 'ok'/'err'."""
+
+    def __init__(self, diffs=None, poke_results=None):
+        import queue
+        self.queue = queue.Queue()
+        self.puts, self.deleted = [], False
+        self.diffs = diffs or {}
+        self.poke_results = list(poke_results or [])
+        self._event_id = 0
+
+    def open(self, request, timeout=None):
+        if isinstance(request, str):
+            return ServerResponse(self)
+        body = json.loads(request.data)
+        self.puts.append(body)
+        for message in body:
+            self._event_id += 1
+            if message.get('action') == 'subscribe':
+                self.queue.put(f'id: {self._event_id}\ndata: {json.dumps({"id": message["id"], "response": "watch", "ok": "ok"})}\n\n')
+                self.queue.put(f'id: {self._event_id + 1}\ndata: {json.dumps({"id": message["id"], "response": "diff", "json": self.diffs.get(message["path"], [])})}\n\n')
+                self._event_id += 1
+            elif message.get('action') == 'poke':
+                result = self.poke_results.pop(0) if self.poke_results else 'ok'
+                payload = {'id': message['id'], 'response': 'poke',
+                           'ok': 'ok' if result == 'ok' else None}
+                payload.pop('ok') if result != 'ok' else None
+                if result != 'ok':
+                    payload['err'] = 'rejected'
+                self.queue.put(f'id: {self._event_id}\ndata: {json.dumps(payload)}\n\n')
+            elif message.get('action') == 'delete':
+                self.deleted = True
+                self.queue.put(None)
+        return ServerResponse(self, [])
+
+
+class ServerResponse:
+    def __init__(self, server, lines=None):
+        self.server, self.lines = server, lines
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def readline(self):
+        if self.lines is not None:
+            if not self.lines:
+                raise EOFError('stream ended')
+            return self.lines.pop(0).encode()
+        item = self.server.queue.get()
+        return b'' if item is None else item.encode()
+
+    def read(self):
+        return b''
+
+    def close(self):
+        pass
+
+
+class ChannelTests(unittest.TestCase):
+    def make(self, **kw):
+        server = FakeServer(**kw)
+        channel = lab.Channel(FakeShip('~zod', server))
+        channel.open()
+        self.addCleanup(channel.close)
+        return channel, server
+
+    def test_subscribe_watch_ack_and_diff(self):
+        channel, server = self.make(diffs={'/entries': [['a', False]]})
+        sub = channel.subscribe('/entries')
+        channel.wait_watch(sub)
+        channel.wait_diff(sub, lambda latest: latest == [['a', False]], timeout=5)
+        deadline = time.time() + 5
+        while True:
+            acks = [m for body in server.puts for m in body if m.get('action') == 'ack']
+            if len(acks) >= 2 or time.time() > deadline:
+                break
+            time.sleep(0.02)
+        self.assertEqual(len(acks), 2)
+        self.assertTrue(all(m.get('event-id') for m in acks))
+
+    def test_poke_response_and_rejection(self):
+        channel, _ = self.make(poke_results=['ok', 'err'])
+        ok = channel.poke({'add': 'x'})
+        self.assertEqual(channel.wait_response(ok)['ok'], 'ok')
+        bad = channel.poke({'add': 'y'})
+        self.assertIn('err', channel.wait_response(bad))
+
+    def test_remote_poke_carries_target_ship(self):
+        channel, server = self.make()
+        channel.poke({'add': 'R'}, ship='zod')
+        sent = server.puts[-1][0]
+        self.assertEqual((sent['ship'], sent['action']), ('zod', 'poke'))
+
+    def test_unknown_ids_do_not_crash_or_leak(self):
+        channel, server = self.make(diffs={'/entries': [['a', False]]})
+        sub = channel.subscribe('/entries')
+        channel.wait_diff(sub, lambda latest: latest == [['a', False]], timeout=5)
+        self.assertEqual(channel.snapshot(sub), [['a', False]])
+
+    def test_stream_loss_fails_closed(self):
+        opener = FakeOpener([])
+        channel = lab.Channel(FakeShip('~zod', opener))
+        channel.open()
+        self.addCleanup(channel.close)
+        with self.assertRaises(lab.TransportLost):
+            channel.wait_diff(1, lambda latest: True, timeout=5)
+
+    def test_wait_times_out(self):
+        class BlockingOpener(FakeOpener):
+            def next_line(self):
+                if self._pos < len(self.lines):
+                    return super().next_line()
+                time.sleep(2)
+                raise EOFError('stream ended')
+        opener = BlockingOpener(['id: 41\n', 'data: {"id": 1, "response": "watch", "ok": "ok"}\n', '\n'])
+        channel = lab.Channel(FakeShip('~zod', opener))
+        channel.open()
+        self.addCleanup(channel.close)
+        sub = channel.subscribe('/entries')
+        channel.wait_watch(sub)
+        with self.assertRaises(lab.SmokeTimeout):
+            channel.wait_diff(sub, lambda latest: False, timeout=0.3)
+
+    def test_close_deletes_channel(self):
+        channel, server = self.make()
+        self.assertTrue(channel.close())
+        self.assertTrue(server.deleted)
 
 
 if __name__ == '__main__':

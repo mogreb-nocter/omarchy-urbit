@@ -23,6 +23,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -997,6 +998,178 @@ def eligible(project, desk, ships):
     return dict(desk=desk, source_hash=hashes.pop(), pair=list(SHIPS),
                 revisions={s.name: evidence[s.name]['revision'] for s in ships},
                 stage_digests={s.name: evidence[s.name]['stage_digest'] for s in ships})
+
+
+class SmokeTimeout(Refused):
+    pass
+
+
+class TransportLost(Refused):
+    pass
+
+
+class SSEParser:
+    """Accumulates partial lines and emits only complete blank-line events."""
+
+    def __init__(self):
+        self.buf = ''
+
+    def feed(self, chunk):
+        self.buf += chunk.replace('\r\n', '\n')
+        events = []
+        while '\n\n' in self.buf:
+            block, self.buf = self.buf.split('\n\n', 1)
+            event_id, data = None, []
+            for line in block.split('\n'):
+                if line.startswith('id:'):
+                    event_id = line[3:].strip()
+                elif line.startswith('data:'):
+                    data.append(line[5:].lstrip())
+            if data:
+                events.append((event_id, json.loads('\n'.join(data))))
+        return events
+
+
+class Channel:
+    """One isolated authenticated Eyre channel per member. A reader thread
+    drains the SSE stream continuously; waits poll validated snapshots, so an
+    early event is never lost while waiting for the other ship."""
+
+    def __init__(self, ship, app='hello', step_timeout=30, idle_timeout=35, history_cap=50):
+        self.ship, self.app = ship, app
+        self.step_timeout, self.idle_timeout, self.history_cap = step_timeout, idle_timeout, history_cap
+        self.url = ship.url + '/~/channel/' + f'{int(time.time())}-{secrets.token_hex(8)}'
+        self._next_id, self._subs, self._responses, self._events = 0, {}, {}, []
+        self._lock, self._io_lock = threading.Lock(), threading.Lock()
+        self._stop, self._thread, self._dead, self._closed = threading.Event(), None, None, False
+
+    def _id(self):
+        with self._lock:
+            self._next_id += 1
+            return self._next_id
+
+    def _put(self, messages):
+        with self._io_lock:
+            request = urllib.request.Request(self.url, json.dumps(messages).encode(),
+                                             {'Content-Type': 'application/json'}, method='PUT')
+            try:
+                with self.ship.session().open(request, timeout=10) as reply:
+                    reply.read()
+            except urllib.error.HTTPError as e:
+                e.close()
+                raise TransportLost(f'Channel write refused by {self.ship.name}.') from None
+            except Exception:
+                raise TransportLost(f'Channel unreachable on {self.ship.name}.') from None
+
+    def open(self):
+        if not self._thread:
+            self._thread = threading.Thread(target=self._read, daemon=True)
+            self._thread.start()
+        return self
+
+    def _read(self):
+        try:
+            with self.ship.session().open(self.url, timeout=self.idle_timeout) as reply:
+                parser = SSEParser()
+                while not self._stop.is_set():
+                    line = reply.readline()
+                    if not line:
+                        break
+                    for event_id, data in parser.feed(line.decode('utf-8', 'replace')):
+                        self._handle(event_id, data)
+        except Exception:
+            self._dead = 'stream'
+        finally:
+            self._thread = None
+
+    def _handle(self, event_id, data):
+        with self._lock:
+            self._events.append(data)
+            del self._events[:-200]
+            if data.get('response') in ('poke', 'watch') and 'id' in data:
+                self._responses[data['id']] = data
+            if data.get('response') == 'diff' and data.get('id') in self._subs:
+                sub = self._subs[data['id']]
+                sub['latest'] = data.get('json')
+                sub['history'].append(data.get('json'))
+                del sub['history'][:-self.history_cap]
+        if event_id is not None:
+            try:
+                self._put([{'id': self._id(), 'action': 'ack', 'event-id': event_id}])
+            except TransportLost:
+                self._dead = 'ack'
+
+    def subscribe(self, path):
+        rid = self._id()
+        with self._lock:
+            self._subs[rid] = {'path': path, 'latest': None, 'history': []}
+        self._put([{'id': rid, 'ship': self.ship.name[1:], 'app': self.app,
+                    'action': 'subscribe', 'path': path}])
+        return rid
+
+    def poke(self, payload, ship=None):
+        rid = self._id()
+        self._put([{'id': rid, 'ship': ship or self.ship.name[1:], 'app': self.app,
+                    'action': 'poke', 'mark': self.app + '-action', 'json': payload}])
+        return rid
+
+    def _wait(self, timeout, probe, what):
+        deadline = time.monotonic() + (self.step_timeout if timeout is None else timeout)
+        while True:
+            found = probe()
+            if found is not _MISSING:
+                return found
+            if self._dead:
+                raise TransportLost(f'Channel stream lost on {self.ship.name} while waiting for {what}.')
+            if time.monotonic() >= deadline:
+                raise SmokeTimeout(f'Timed out waiting for {what} on {self.ship.name}.')
+            time.sleep(0.02)
+
+    def wait_response(self, rid, timeout=None):
+        return self._wait(timeout, lambda: self._responses.get(rid, _MISSING),
+                          f'poke response {rid}')
+
+    def wait_watch(self, rid, timeout=None):
+        event = self._wait(timeout, lambda: self._responses.get(rid, _MISSING),
+                           f'watch acknowledgement {rid}')
+        require('err' not in event, f'Watch was rejected on {self.ship.name}.')
+        return event
+
+    def wait_diff(self, sub, predicate, timeout=None):
+        return self._wait(timeout,
+                          lambda: self._subs[sub]['latest']
+                          if sub in self._subs and predicate(self._subs[sub]['latest']) else _MISSING,
+                          f'update on {self._subs.get(sub, {}).get("path", sub)}')
+
+    def wait_history(self, sub, predicate, timeout=None):
+        return self._wait(timeout,
+                          lambda: self._subs[sub]['history']
+                          if sub in self._subs and predicate(self._subs[sub]['history']) else _MISSING,
+                          f'update history on {self._subs.get(sub, {}).get("path", sub)}')
+
+    def snapshot(self, sub):
+        return self._subs[sub]['latest'] if sub in self._subs else None
+
+    def history(self, sub):
+        return list(self._subs[sub]['history']) if sub in self._subs else []
+
+    def close(self):
+        if self._closed:
+            return self._teardown_ok
+        self._closed = True
+        self._stop.set()
+        try:
+            self._put([{'id': self._id(), 'action': 'delete'}])
+        except TransportLost:
+            self._teardown_ok = False
+            return False
+        if self._thread:
+            self._thread.join(timeout=5)
+        self._teardown_ok = self._thread is None or not self._thread.is_alive()
+        return self._teardown_ok
+
+
+_MISSING = object()
 
 
 def status(project):
