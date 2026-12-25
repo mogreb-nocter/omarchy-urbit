@@ -44,7 +44,8 @@ IDLE = {'stopped', 'exited', 'dead', 'absent', 'created', 'uninitialized'}
 UNSETTLED = {'exited', 'dead'}
 # The file types every new desk starts with.
 MARKS = {'noun', 'hoon', 'txt', 'kelvin'}
-JOBS = dict(up='Starting ships', stop='Stopping ships', push='Checking', open='Opening app', recover='Reading receipt')
+JOBS = dict(up='Starting ships', stop='Stopping ships', push='Checking', recover='Reading receipt',
+            **{'preview-' + s[1:]: 'Opening as ' + s for s in SHIPS})
 
 
 class Refused(Exception):
@@ -1003,7 +1004,7 @@ def summary(project):
                     'Stopped · last attempt did not finish' if blocked(state) else 'Stopped')
     if 'unknown' in states:
         return dict(message='Cannot see the ships · check Omabit')
-    # Stop is the way out of anything half running. Push and Open would only fail.
+    # Stop is the way out of anything half running. Push and Preview would only fail.
     if states != {'running'}:
         return dict(power='stop', partial=True, message='Only one ship is running · stop, then start')
     if blocked(state):
@@ -1064,6 +1065,24 @@ def agent_start():
     return 0
 
 
+def review_start():
+    """Open Hunk on everything since the last commit, or on that commit when nothing has changed since."""
+    if not shutil.which('hunk'):
+        agent_notice('Review needs Hunk. Install it first.')
+        return 1
+    # An older project may have its login codes in Git. They stay off the screen.
+    paths = ['--', '.', ':(exclude,glob)**/omabit.manifest']
+    try:
+        subprocess.run(['git', 'rev-parse', '-q', '--verify', 'HEAD'], check=True, timeout=10, capture_output=True)
+        changed = subprocess.run(['git', 'status', '--porcelain', *paths], check=True, timeout=30, capture_output=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        agent_notice('Review needs a Git project with at least one commit.')
+        return 1
+    # HEAD, because a plain diff leaves out work the agent has already staged.
+    os.execvp('hunk', ['hunk', *(['diff', 'HEAD', '--watch'] if changed else ['show']), *paths])
+    return 0
+
+
 def menu(action, name):
     folders = {p.name: p for p in projects() if NAME.fullmatch(p.name) and p.resolve() == lab_home().resolve()/p.name}
     if action == 'names':
@@ -1078,8 +1097,8 @@ def menu(action, name):
     folder = folders[name]
     if action == 'edit':
         return launch(['omarchy-launch-editor', str(folder)], folder)
-    if action == 'agent':
-        return launch(['omarchy-launch-terminal', '--dir='+str(folder), '--', '/usr/bin/python3', '-IB', str(Path(__file__).resolve()), 'agent-start'], folder)
+    if action in ('agent', 'review'):
+        return launch(['omarchy-launch-terminal', '--dir='+str(folder), '--', '/usr/bin/python3', '-IB', str(Path(__file__).resolve()), action + '-start'], folder)
     project = Project(folder)
     if action == 'summary':
         return summary(project)
@@ -1103,9 +1122,9 @@ def menu(action, name):
             stage('Checking')
             push(project, name, project.ships())
             return dict(message='Ready · ~zod ~nec', power='stop')
-        elif action == 'open':
-            ship = project.ships()[0]
-            require(ship.answers(name), 'App readiness unknown')
+        elif action.startswith('preview-'):
+            ship = next(s for s in project.ships() if s.name == '~' + action[8:])
+            require(ship.answers(name), f'Push first · {ship.name} does not have this version')
             ship.origin()
             session = json.dumps(ship.handoff())
             # The window outlives this process. The session goes through a private pipe, so it is
@@ -1129,15 +1148,17 @@ def window(name):
     """
     require(NAME.fullmatch(name or ''), 'Unsafe app name.')
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    ship = ''
     try:
         import launch as software
         import ship_window
         session = json.loads(sys.stdin.read(65536))
         os.posix_spawn = software.spawn  # adds --disable-gpu
-        ship_window.show(session, f"{session['origin']}/apps/{name}", 'lab-' + name)
+        ship = session['cookie_name'].removeprefix('urbauth-')
+        ship_window.show(session, f"{session['origin']}/apps/{name}", f'lab-{name}-{ship[1:]}')
         return 0
     except Exception:
-        agent_notice(f'Could not open the {name} window.')
+        agent_notice(f'Could not open {name}' + (f' as {ship}.' if ship else '.'))
         return 1
 
 
@@ -1189,7 +1210,7 @@ def menu_main(args):
 def main():
     parser = argparse.ArgumentParser(prog='lab', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--project', help='project folder (default: the current folder)')
-    parser.add_argument('action', choices=['menu', 'window', 'agent-start', 'create', 'new', 'list', 'recover', 'adopt', 'up', 'stop', 'status', 'check', 'push'])
+    parser.add_argument('action', choices=['menu', 'window', 'agent-start', 'review-start', 'create', 'new', 'list', 'recover', 'adopt', 'up', 'stop', 'status', 'check', 'push'])
     parser.add_argument('name', nargs='?', help='app name')
     parser.add_argument('app', nargs='?')
     parser.add_argument('token', nargs='?', help=argparse.SUPPRESS)
@@ -1201,6 +1222,8 @@ def main():
     try:
         if args.action == 'agent-start':
             return agent_start()
+        if args.action == 'review-start':
+            return review_start()
         if args.action == 'window':
             return window(args.name)
         if args.action == 'create':

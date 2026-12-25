@@ -26,7 +26,7 @@ Offscreen QML renders with demo labels and no personal sigils. [How to choose ar
 
 ## Lab · local development preview
 
-**Super+U → Lab** lists local projects. Pick one for Agent, Edit, Push, Open and ship controls. New app creates a Git folder and asks before starting two disposable ships. [Requirements, writes and recovery](docs/lab.md).
+**Super+U → Lab** lists local projects. Pick one for Agent, Edit, Review, Push, Preview and ship controls. New app creates a Git folder and asks before starting two disposable ships. [Requirements, writes and recovery](docs/lab.md).
 
 ![Field Manual Lab with a local example project](docs/screenshots/03-lab.png)
 

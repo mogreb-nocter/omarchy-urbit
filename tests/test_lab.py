@@ -1,4 +1,5 @@
 """Offline. Omabit, Docker and ship HTTP are replaced; nothing here reaches a runner."""
+import contextlib
 from contextlib import redirect_stdout
 import io
 import json
@@ -302,6 +303,54 @@ class Lab(unittest.TestCase):
     def test_two_writers_cannot_share_a_project(self):
         with lab.Project(self.folder).lock(), self.assertRaisesRegex(lab.Refused, 'Another Lab'):
             self.push()
+
+
+class Review(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(contextlib.chdir(self.folder))
+        self.git('init', '-q')
+        self.notes = self.enterContext(patch('lab.agent_notice'))
+        self.enterContext(patch('shutil.which', return_value='/usr/bin/hunk'))
+        for name in ('kept', 'staged', 'omabit.manifest'):
+            (self.folder/name).write_text('one\n')
+
+    def git(self, *args):
+        return subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@t', *args], check=True,
+                              capture_output=True, text=True).stdout
+
+    def shown(self):
+        """The files Git lists for exactly the revision and paths Hunk was given."""
+        with patch('os.execvp') as run:
+            self.assertEqual(lab.review_start(), 0)
+        (tool, argv), _ = run.call_args
+        self.assertEqual((tool, argv[0]), ('hunk', 'hunk'))
+        paths = argv[argv.index('--'):]
+        if argv[1] == 'show':
+            return 'commit', set(self.git('show', '--format=', '--name-only', *paths).split())
+        self.assertEqual(argv[1:4], ['diff', 'HEAD', '--watch'])  # Plain diff would hide staged work.
+        return 'work', {line[3:] for line in self.git('status', '--porcelain', *paths).splitlines()}
+
+    def test_shows_all_work_since_the_last_commit_but_never_the_login_codes(self):
+        self.git('add', '.')
+        self.git('commit', '-qm', 'one')
+        self.assertEqual(self.shown(), ('commit', {'kept', 'staged'}))
+        (self.folder/'omabit.manifest').write_text('two\n')
+        self.assertEqual(self.shown(), ('commit', {'kept', 'staged'}))
+        for name in ('kept', 'staged', 'new'):
+            (self.folder/name).write_text('two\n')
+        self.git('add', 'staged')
+        self.assertEqual(self.shown(), ('work', {'kept', 'staged', 'new'}))
+        self.notes.assert_not_called()
+
+    def test_says_why_it_cannot_open(self):
+        with patch('os.execvp') as run:
+            self.assertEqual(lab.review_start(), 1)  # No commit to compare with.
+            with patch('shutil.which', return_value=None):
+                self.assertEqual(lab.review_start(), 1)
+        run.assert_not_called()
+        self.assertEqual([('commit' in c.args[0], 'Hunk' in c.args[0]) for c in self.notes.call_args_list],
+                         [(True, False), (False, True)])
 
 
 class Tools(unittest.TestCase):

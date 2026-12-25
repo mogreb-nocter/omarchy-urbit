@@ -15,6 +15,7 @@ SHELL = Path('/usr/share/omarchy/shell')
 CHROMIUM = Path('/usr/lib/chromium/chromium')
 HELLO = [('lab', 0), ('tool', 'hello'), ('click', 'hello')]
 STOP = [('tool', 'Stop ships'), ('click', 'Stop ships'), ('sleep', 700), ('click', 'Stop both ships')]
+PREVIEW = [('click', 'Preview'), ('click', 'Preview ~zod')]
 
 
 @unittest.skipUnless(shutil.which('bwrap') and shutil.which('quickshell') and SHELL.is_dir(),
@@ -90,10 +91,15 @@ class Launcher(unittest.TestCase):
         self.assertEqual(opened[-2:], ['other', 'hello'], self.story)
         self.assertEqual(len(self.sent('stop')), 1, self.story)
 
+    def test_review_opens_a_terminal_during_slow_status(self):
+        self.run_menu(*HELLO, ('sleep', 200), ('click', 'Review'), ('gone', 0), DELAY='8', AFTER='0.6')
+        self.assertEqual(len(self.files['launched']), 1, self.story)
+        self.assertRegex(self.files['launched'][0], r'^omarchy-launch-terminal --dir=/tmp/lab/hello -- .*review-start$')
+
     # Input during slow status
 
     def test_repeated_enter_during_slow_status_never_stops_ships(self):
-        reach = [('key', 'Right')] * 4
+        reach = [('key', 'Right')] * 5
         enters = [step for _ in range(24) for step in (('key', 'Return'), ('sleep', 500))]
         for delay in ('8', '1.5'):  # The status arrives between presses either way.
             with self.subTest(delay=delay):
@@ -102,10 +108,10 @@ class Launcher(unittest.TestCase):
                 self.assertTrue(view['open'], self.story)
 
     def test_presses_during_slow_status_are_unavailable_not_queued(self):
-        self.run_menu(*HELLO, ('sleep', 300), ('click', 'Push'), ('click', 'Open'), ('click', 'Stop ships'),
+        self.run_menu(*HELLO, ('sleep', 300), ('click', 'Push'), ('click', 'Preview'), ('click', 'Stop ships'),
                       ('wait', 'reachable'), ('sleep', 1500), DELAY='3')
         early = next(s for s in self.steps if s['value'] == 'Push')['view']
-        self.assertEqual(early['tools'][:5], ['Agent', 'Edit', '-Push', '-Open', '-Stop ships'], self.story)
+        self.assertEqual(early['tools'][:6], ['Agent', 'Edit', 'Review', '-Push', '-Preview', '-Stop ships'], self.story)
         self.assertEqual((self.files['submitted'], self.files['launched']), ([], []), self.story)
         self.assertEqual(self.files['observed'], 1, self.story)
 
@@ -145,7 +151,7 @@ class Launcher(unittest.TestCase):
 
     def test_start_works_after_the_computer_shut_down(self):
         view = self.run_menu(*HELLO, ('tool', 'Start ships'), ('click', 'Start ships'), ('wait', 'reachable'),
-                             ('tool', 'Push'), ('tool', 'Open'), POWER='exited', TAKES='0.5')
+                             ('tool', 'Push'), ('tool', 'Preview'), POWER='exited', TAKES='0.5')
         self.assertEqual([line.split()[0] for line in self.files['submitted']], ['stop', 'up'], self.story)
         self.assertEqual(self.files['results'], ['succeeded', 'succeeded'], self.story)
         self.assertIn('Stop ships', view['tools'], self.story)
@@ -161,11 +167,11 @@ class Launcher(unittest.TestCase):
                 self.run_menu(*HELLO, ('wait', 'Only one ship'), *STOP, ('tool', 'Start ships'), ('click', 'Start ships'),
                               ('wait', 'reachable'), POWER='running,exited', BLOCKED=blocked, TAKES='0.5')
                 early = next(s for s in self.steps if s['value'] == 'Only one ship')['view']
-                self.assertEqual(early['tools'][2:5], ['-Push', '-Open', 'Stop ships'], self.story)
+                self.assertEqual(early['tools'][3:6], ['-Push', '-Preview', 'Stop ships'], self.story)
 
     def test_every_button_after_a_restart(self):
         self.run_menu(*HELLO, ('tool', 'Start ships'), ('click', 'Start ships'), ('wait', 'reachable'),
-                      ('click', 'Push'), ('wait', 'Ready'), ('tool', 'Open'), ('click', 'Open'), ('gone', 0), ('reopen', 0),
+                      ('click', 'Push'), ('wait', 'Ready'), ('tool', 'Preview'), *PREVIEW, ('gone', 0), ('reopen', 0),
                       *HELLO, *STOP, ('tool', 'Start ships'), POWER='exited', TAKES='0.5', COMPILE='0.05', AFTER='0.6')
         self.assertEqual([l.split()[0] for l in self.files['launched']], ['chromium'], self.story)
         self.assertFalse(self.files['pending'], self.story)
@@ -173,18 +179,33 @@ class Launcher(unittest.TestCase):
     # Opening the app
 
     @unittest.skipUnless(CHROMIUM.exists(), 'Needs Chromium')
-    def test_open_is_already_signed_in_and_shows_no_secret(self):
-        self.run_menu(*HELLO, ('wait', 'reachable'), ('click', 'Open'), ('gone', 0), AFTER='1.5')
-        self.assertEqual([l.split()[0] for l in self.files['launched']], ['chromium'], self.story)
-        self.assertEqual(json.loads(self.files['launched'][0].partition(' ')[2]),
-                         dict(url='http://127.0.0.1:9001/apps/hello', sees='app', gpu=False,
-                              session_shown=False, code_shown=False), self.story)
+    def test_preview_is_signed_in_as_the_chosen_ship_and_shows_no_secret(self):
+        for ship, port in (('~zod', 9001), ('~nec', 9002)):
+            with self.subTest(ship=ship):
+                self.run_menu(*HELLO, ('wait', 'reachable'), ('click', 'Preview'), ('click', 'Preview ' + ship),
+                              ('gone', 0), AFTER='1.5')
+                self.assertEqual([l.split()[0] for l in self.files['launched']], ['chromium'], self.story)
+                self.assertEqual(json.loads(self.files['launched'][0].partition(' ')[2]),
+                                 dict(url=f'http://127.0.0.1:{port}/apps/hello', sees='app', gpu=False,
+                                      session_shown=False, code_shown=False), self.story)
+
+    def test_preview_can_be_left_without_opening_anything(self):
+        view = self.run_menu(*HELLO, ('wait', 'reachable'), ('click', 'Preview'), ('tool', 'Preview ~nec'),
+                             ('key', 'Escape'), ('tool', 'Stop ships'), AFTER='0.6')
+        self.assertEqual((view['bench'], view['chosen']), ('hello', 'Preview'), self.story)
+        self.assertEqual(self.files['launched'], [], self.story)
+
+    def test_preview_says_to_push_when_a_ship_has_an_older_page(self):
+        view = self.run_menu(*HELLO, ('wait', 'reachable'), ('click', 'Preview'), ('click', 'Preview ~nec'),
+                             ('wait', 'Push first'), ('tool', 'Push'), BEFORE_SHELL='touch /tmp/fake/old~nec')
+        self.assertIn('~nec', view['caption'], self.story)
+        self.assertEqual(self.files['launched'], [], self.story)
 
     @unittest.skipUnless(CHROMIUM.exists(), 'Needs Chromium')
     def test_a_window_that_cannot_open_says_so(self):
-        self.run_menu(*HELLO, ('wait', 'reachable'), ('click', 'Open'), ('gone', 0), AFTER='1.5',
+        self.run_menu(*HELLO, ('wait', 'reachable'), *PREVIEW, ('gone', 0), AFTER='1.5',
                       BEFORE_SHELL='touch /tmp/fake/no-window')
-        self.assertEqual(self.files['launched'], ['notify-send Urbit Lab Could not open the hello window.'], self.story)
+        self.assertEqual(self.files['launched'], ['notify-send Urbit Lab Could not open hello as ~zod.'], self.story)
 
     # Computers that cannot run Lab's ships
 

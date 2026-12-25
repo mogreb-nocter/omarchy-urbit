@@ -22,6 +22,8 @@ def serve(port, name):
             page = self.path.startswith('/apps/')
             if page and f'urbauth-{name}={SESSION}' not in self.headers.get('Cookie', ''):
                 return self.reply(b'', 307, Location='/~/login?redirect=' + self.path)
+            if page and Path('/tmp/fake/old' + name).exists():
+                return self.reply(b'an older page')
             self.reply(Path('/tmp/lab/hello/desks/hello/app/hello/index.html').read_bytes() if page else name.encode())
 
         def do_POST(self):

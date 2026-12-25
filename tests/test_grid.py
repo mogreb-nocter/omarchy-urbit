@@ -57,7 +57,7 @@ const assert = require('node:assert/strict'), calls = []
 const root = {opened:true, loaded:true, ships:[], shipIndex:0, selectedIndex:0,
   filterText:'', get ship(){return this.ships[this.shipIndex]}, rebuild, setShip, labRefresh, labBuilt:'', labPress:null, labStage:'', get labBusy(){return this.labPress!==null||this.labStage!==''},
   styles:['native','illustrated','manual'],bitmaps:['groups'],
-  get inLab(){return this.shipIndex===this.ships.length}, labNames:Array.from({length:30},(_,i)=>'hello'+i), bench:'', labPower:'', labHelper:'/safe path/lab.py', launcher:'/safe path/launch.py', get labItems(){return labTools()}, script:'/safe path/urbit_layer.py',
+  get inLab(){return this.shipIndex===this.ships.length}, labNames:Array.from({length:30},(_,i)=>'hello'+i), bench:'', labAsk:'', labPower:'', labHelper:'/safe path/lab.py', launcher:'/safe path/launch.py', get labItems(){return labTools()}, script:'/safe path/urbit_layer.py',
   dismiss(){}, launch, setFilter}
 const pointerGate={reset(){}}, Qt={callLater(){}}, grid={positionViewAtBeginning(){}},
   Quickshell={env(){return '/home/demo'},execDetached(args){calls.push(args)}}, strings={t(k,s){return s}}
@@ -78,24 +78,27 @@ assert.equal(labJob.running,false,'background status blocked actions')
 labPeek.running=false;labSeen({name:'hello22',busy:false,interrupted:false})
 assert.deepEqual(labStatus.command.slice(-2),['summary','hello22'])
 const tools=()=>root.apps.map(a=>(a.off?'-':'')+a.desk).join(' ')
-assert.equal(tools(),'agent edit -push -open -power status')
+assert.equal(tools(),'agent edit review -push -preview -power status')
 launch(0);assert.deepEqual(calls.pop().slice(-3),['menu','agent','hello22'])
 launch(1);assert.deepEqual(calls.pop().slice(-3),['menu','edit','hello22'])
-for(const i of [2,3,4])launch(i)
+launch(2);assert.deepEqual(calls.pop().slice(-3),['menu','review','hello22'])
+for(const i of [3,4,5])launch(i)
 assert.deepEqual(calls,[],'an unavailable press was sent or queued')
 labStatus.running=false;finishStatus({message:'Running',power:'stop'});assert.deepEqual(calls,[])
-assert.equal(tools(),'agent edit push open power status')
-launch(4);assert.equal(tools(),'keep halt');assert.equal(root.apps[root.selectedIndex].desk,'keep')
+assert.equal(tools(),'agent edit review push preview power status')
+launch(4);assert.equal(tools(),'preview-zod preview-nec');assert.equal(root.selectedIndex,0)
+labUnask();assert.equal(root.apps[root.selectedIndex].desk,'preview');assert.deepEqual(calls,[])
+launch(5);assert.equal(tools(),'keep halt');assert.equal(root.apps[root.selectedIndex].desk,'keep')
 launch(1);assert.deepEqual(calls,[],'a double-click confirmed Stop');launch(0)
-labRequest('summary');launch(2)
+labRequest('summary');launch(3)
 assert.deepEqual(calls.pop().slice(-4,-1),['menu','push','hello22'])
-assert.equal(tools(),'agent edit -push -open -power -status')
+assert.equal(tools(),'agent edit review -push -preview -power -status')
 labStatus.running=false;finishStatus({message:'old',power:'stop'});assert.notEqual(root.labMessage,'old')
-launch(3);assert.deepEqual(calls,[])
+launch(4);assert.deepEqual(calls,[])
 labSeen({name:'hello22',id:'other',busy:false,interrupted:true})
 assert.match(root.labMessage,/Checking/,'another job was taken for this press')
 root.labPress.at=0;labSeen({name:'hello22',id:'other',busy:false,interrupted:true})
-assert.equal(tools(),'agent edit -push -open -power recover')
+assert.equal(tools(),'agent edit review -push -preview -power recover')
 labBack();assert.equal(root.filterText,'hello2');assert.equal(root.selectedIndex,3)
 setFilter('new a')
 load(JSON.stringify({ships:[tab('c')],fleet:true,desktop:false}))
@@ -124,7 +127,7 @@ assert.equal(bitmap('app'),'lab-app');setShip(1);assert.equal(bitmap('runner'),'
     def test_lab_artwork(self):
         import struct
         art = Path(__file__).resolve().parents[1] / 'art'
-        for action in ['agent','app','new','edit','open','push','power','omabit','plate']:
+        for action in ['agent','app','new','edit','review','open','push','power','omabit','plate']:
             name = 'plate-lab' if action == 'plate' else f'lab-{action}-32'
             with self.subTest(name=name):
                 data = (art / (name + '.png')).read_bytes()

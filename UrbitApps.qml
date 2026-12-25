@@ -51,8 +51,8 @@ Item {
   property string labNotice: ""    // why the last action failed
   property bool labInterrupted: false
   property bool labFresh: false    // ship status is needed once nothing is running
-  property bool labConfirm: false
-  property real labConfirmAt: 0
+  property string labAsk: ""       // the question on screen: "stop", "preview" or none
+  property real labAskAt: 0
   property bool labReady: false
   property string labReason: ""
   property string labBuilt: ""     // the tools last shown, to rebuild only on change
@@ -247,7 +247,7 @@ Item {
       root.labStage = data.stage || "Working"
       root.labJobId = data.job ? String(data.id || "") : ""
       root.labInterrupted = false
-      root.labConfirm = false
+      root.labAsk = ""
       root.labFresh = false
       root.labNotice = ""
       root.labMessage = root.labStage + "…"
@@ -288,7 +288,7 @@ Item {
       labStatus.wanted = false
       root.labFresh = false
       root.labPower = ""
-      root.labConfirm = false
+      root.labAsk = ""
       root.labMessage = root.labNotice || "Interrupted · choose Recover"
     } else if (root.labFresh) {
       root.labFresh = false
@@ -303,7 +303,7 @@ Item {
     root.labFresh = false
     root.labNotice = ""
     root.labPress = {id: id, at: Date.now()}
-    root.labMessage = ({open:"Opening app…", push:"Checking project…", up:"Starting ships…",
+    root.labMessage = ({"preview-zod":"Opening as ~zod…", "preview-nec":"Opening as ~nec…", push:"Checking project…", up:"Starting ships…",
                         stop:"Stopping ships…", recover:"Reading receipt…"})[action]
     Quickshell.execDetached(["/usr/bin/python3", "-IB", root.labHelper, "menu", action, root.bench, id])
   }
@@ -317,7 +317,7 @@ Item {
     root.labPower = ""
     root.labMessage = ""
     root.labInterrupted = false
-    root.labConfirm = false
+    root.labAsk = ""
     root.labFresh = root.bench !== ""
   }
 
@@ -349,18 +349,24 @@ Item {
         if (!labStatus.wanted) labRequest("ready")
       }
     } else if (tool.desk === "keep") {
-      root.labConfirm = false
-      labFocus("power")
+      labUnask()
     } else if (tool.desk === "halt") {
       // The second half of a double-click must not confirm.
-      if (Date.now() - root.labConfirmAt < 600) return
-      root.labConfirm = false
+      if (Date.now() - root.labAskAt < 600) return
+      root.labAsk = ""
       labStart("stop")
       labFocus("power")
     } else if (tool.desk === "power" && root.labPower === "stop") {
-      root.labConfirm = true
-      root.labConfirmAt = Date.now()
+      root.labAsk = "stop"
+      root.labAskAt = Date.now()
       labFocus("keep")
+    } else if (tool.desk === "preview") {
+      root.labAsk = "preview"
+      labFocus("preview-zod")
+    } else if (tool.desk.startsWith("preview-")) {
+      root.labAsk = ""
+      labStart(tool.desk)
+      labFocus("preview")
     } else if (tool.desk === "status") {
       root.labNotice = ""
       labRequest("summary")
@@ -369,6 +375,13 @@ Item {
       labStart(tool.desk === "power" ? "up" : tool.desk)
       labFocus(tool.desk)
     }
+  }
+
+  // Leave a question without answering it.
+  function labUnask() {
+    const from = root.labAsk === "stop" ? "power" : "preview"
+    root.labAsk = ""
+    labFocus(from)
   }
 
   function labBack() {
@@ -384,14 +397,17 @@ Item {
   }
 
   function labTools() {
-    if (root.bench && root.labConfirm) return [
+    if (root.bench && root.labAsk === "stop") return [
       {desk:"keep", title:"Keep running"}, {desk:"halt", title:"Stop both ships"}
+    ]
+    if (root.bench && root.labAsk === "preview") return [
+      {desk:"preview-zod", title:"Preview ~zod"}, {desk:"preview-nec", title:"Preview ~nec"}
     ]
     const idle = !root.labBusy && !root.labInterrupted
     if (root.bench) return [
-      {desk:"agent", title:"Agent"}, {desk:"edit", title:"Edit"},
+      {desk:"agent", title:"Agent"}, {desk:"edit", title:"Edit"}, {desk:"review", title:"Review"},
       {desk:"push", title:"Push", off:!idle || root.labPower !== "stop" || root.labPartial},
-      {desk:"open", title:"Open", off:!idle || root.labPower !== "stop" || root.labPartial},
+      {desk:"preview", title:"Preview", off:!idle || root.labPower !== "stop" || root.labPartial},
       {desk:"power", title:root.labPower === "up" ? "Start ships" : "Stop ships", off:!idle || !root.labPower},
       root.labInterrupted ? {desk:"recover", title:"Recover", off:root.labBusy}
                           : {desk:"status", title:"Check status", off:root.labBusy}
@@ -402,7 +418,8 @@ Item {
   }
 
   function bitmap(desk) {
-    const shared = ({keep:"lab-open", halt:"lab-power", status:"doctor", recover:"sync"})[desk]
+    const shared = ({keep:"lab-open", halt:"lab-power", status:"doctor", recover:"sync",
+                     preview:"lab-open", "preview-zod":"lab-open", "preview-nec":"lab-open"})[desk]
     if (root.inLab && shared) return shared
     if (root.inLab && root.labItems.some(tool => tool.desk === desk)) return "lab-" + desk
     return root.bitmaps.includes(desk) ? desk : "other"
@@ -504,7 +521,7 @@ Item {
         root.labMessage = "Checking ships…"
         setFilter("")
         labWatch()
-      } else if (root.bench && (app.desk === "agent" || app.desk === "edit")) {
+      } else if (root.bench && ["agent", "edit", "review"].includes(app.desk)) {
         const argv = ["/usr/bin/python3", "-IB", root.labHelper, "menu", app.desk, root.bench]
         root.dismiss()
         Quickshell.execDetached(argv)
@@ -643,7 +660,7 @@ Item {
         Keys.onPressed: function(event) {
           if (event.key === Qt.Key_Escape) {
             if (root.filterText) root.setFilter("")
-            else if (root.inLab && root.labConfirm) labUse({desk:"keep"})
+            else if (root.inLab && root.labAsk) labUnask()
             else if (root.inLab && root.bench) labBack()
             else if (root.choosing) root.appearance(false)
             else root.dismiss()
