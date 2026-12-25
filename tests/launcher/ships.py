@@ -5,25 +5,34 @@ from pathlib import Path
 import threading
 import time
 
+SESSION = '0v5.fakes.ession'
+
 
 def serve(port, name):
     class Ship(BaseHTTPRequestHandler):
-        def reply(self, body, code=200):
+        def reply(self, body, code=200, **headers):
             self.send_response(code)
+            for key, value in headers.items():
+                self.send_header(key.replace('_', '-'), value)
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
 
         def do_GET(self):
             page = self.path.startswith('/apps/')
+            if page and f'urbauth-{name}={SESSION}' not in self.headers.get('Cookie', ''):
+                return self.reply(b'', 307, Location='/~/login?redirect=' + self.path)
             self.reply(Path('/tmp/lab/hello/desks/hello/app/hello/index.html').read_bytes() if page else name.encode())
 
         def do_POST(self):
-            self.rfile.read(int(self.headers.get('Content-Length', 0)))
-            if self.path != '/~/login':
-                time.sleep(float(os.getenv('COMPILE', '0.1')))
+            sent = self.rfile.read(int(self.headers.get('Content-Length', 0)))
+            if self.path == '/~/login' and sent != b'password=SECRET-code':
+                return self.reply(b'', 400)
+            if self.path == '/~/login':
+                return self.reply(b'', Set_Cookie=f'urbauth-{name}={SESSION}; Path=/; Max-Age=604800')
+            time.sleep(float(os.getenv('COMPILE', '0.1')))
             # A real ship answers with what the thread returned. Neither word is an error to its caller.
-            self.reply(b'' if self.path == '/~/login' else b'"compiled"')
+            self.reply(b'"compiled"')
 
         def log_message(self, *_):
             pass

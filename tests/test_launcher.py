@@ -12,6 +12,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 PLUG = Path(os.getenv('LAB_PLUGIN', ROOT))  # point at another checkout to compare
 SHELL = Path('/usr/share/omarchy/shell')
+CHROMIUM = Path('/usr/lib/chromium/chromium')
 HELLO = [('lab', 0), ('tool', 'hello'), ('click', 'hello')]
 STOP = [('tool', 'Stop ships'), ('click', 'Stop ships'), ('sleep', 700), ('click', 'Stop both ships')]
 
@@ -28,6 +29,8 @@ class Launcher(unittest.TestCase):
         env = dict(PATH='/tmp/stub:/usr/bin', HOME='/tmp/h', XDG_RUNTIME_DIR='/tmp/run', XDG_STATE_HOME='/tmp/state',
                    XDG_CACHE_HOME='/tmp/cache', URBIT_LAB='/tmp/lab', QT_QPA_PLATFORM='offscreen',
                    QT_QUICK_BACKEND='software', STEPS=json.dumps(steps), **env)
+        if CHROMIUM.exists():
+            command += ['--ro-bind', str(ROOT/'tests/launcher/chromium'), str(CHROMIUM)]
         for key, value in env.items():
             command += ['--setenv', key, str(value)]
         reply = subprocess.run([*command, '--chdir', '/tmp', 'bash', '/fixture/inside.sh'],
@@ -166,6 +169,22 @@ class Launcher(unittest.TestCase):
                       *HELLO, *STOP, ('tool', 'Start ships'), POWER='exited', TAKES='0.5', COMPILE='0.05', AFTER='0.6')
         self.assertEqual([l.split()[0] for l in self.files['launched']], ['chromium'], self.story)
         self.assertFalse(self.files['pending'], self.story)
+
+    # Opening the app
+
+    @unittest.skipUnless(CHROMIUM.exists(), 'Needs Chromium')
+    def test_open_is_already_signed_in_and_shows_no_secret(self):
+        self.run_menu(*HELLO, ('wait', 'reachable'), ('click', 'Open'), ('gone', 0), AFTER='1.5')
+        self.assertEqual([l.split()[0] for l in self.files['launched']], ['chromium'], self.story)
+        self.assertEqual(json.loads(self.files['launched'][0].partition(' ')[2]),
+                         dict(url='http://127.0.0.1:9001/apps/hello', sees='app', gpu=False,
+                              session_shown=False, code_shown=False), self.story)
+
+    @unittest.skipUnless(CHROMIUM.exists(), 'Needs Chromium')
+    def test_a_window_that_cannot_open_says_so(self):
+        self.run_menu(*HELLO, ('wait', 'reachable'), ('click', 'Open'), ('gone', 0), AFTER='1.5',
+                      BEFORE_SHELL='touch /tmp/fake/no-window')
+        self.assertEqual(self.files['launched'], ['notify-send Urbit Lab Could not open the hello window.'], self.story)
 
     # Computers that cannot run Lab's ships
 

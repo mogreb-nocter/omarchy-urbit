@@ -58,7 +58,7 @@ def project(s):
     power = (s['power'].split(',') * 2)[:2]  # "running,exited" sets the two ships apart
     return dict(id='a'*32, runner_id='r1', generation=1, revision=s['revision'], recovery_required=s['blocked'],
                 manifest=dict(project='hello'), members=[
-        dict(state=power[n], published_http_port=9001+n, container_id='c', config=dict(id=i, ship='~'+i, login_code='x'))
+        dict(state=power[n], published_http_port=9001+n, container_id='c', config=dict(id=i, ship='~'+i, login_code='SECRET-code'))
         for n, i in enumerate(('zod', 'nec'))])
 
 

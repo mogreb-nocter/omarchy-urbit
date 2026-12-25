@@ -50,6 +50,8 @@ print(json.dumps(dict(
     pending=(state/'pending.json').exists(), results=[json.loads(p.read_text())['result'] for p in sorted(state.glob('*-receipt.json'))
                                                       if 'result' in json.loads(p.read_text())],
     projects=sorted(p.name for p in pathlib.Path('/tmp/lab').iterdir()),
-    leaked=[p.name for p in state.glob('job.json') if 'SECRET' in p.read_text()],
+    leaked=[p.name for p in state.glob('job.json') if 'SECRET' in p.read_text()]
+           + [str(p) for d in ('state', 'h', 'run') for p in pathlib.Path('/tmp', d).rglob('*')
+              if p.is_file() and '0v5.fakes' in p.read_text(errors='replace')],
     warnings=[l for l in lines(root/'log') if 'plug/UrbitApps.qml' in l or 'shell.qml' in l and 'rror' in l])))
 EOF

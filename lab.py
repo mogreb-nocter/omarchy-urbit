@@ -585,6 +585,14 @@ class Ship:
         self.web = web
         return web
 
+    def handoff(self):
+        """The session an app window needs. The login code itself never leaves this process."""
+        jars = [h.cookiejar for h in self.session().handlers if isinstance(h, urllib.request.HTTPCookieProcessor)]
+        cookie = next((c for jar in jars for c in jar if c.name == 'urbauth-' + self.name), None)
+        require(cookie and re.fullmatch('[a-zA-Z0-9._~-]{1,4096}', cookie.value or ''), 'Sign-in refused.')
+        ends = datetime.fromtimestamp(cookie.expires or time.time() + 86400, timezone.utc)
+        return dict(origin=self.url, cookie_name=cookie.name, cookie_value=cookie.value, expires=ends.isoformat())
+
     def thread(self, hoon):
         request = urllib.request.Request(self.url + '/spider/base/ted-eval/khan-eval/json',
                                          jam(int.from_bytes(hoon.encode(), 'little')),
@@ -1099,17 +1107,38 @@ def menu(action, name):
             ship = project.ships()[0]
             require(ship.answers(name), 'App readiness unknown')
             ship.origin()
-            # One private profile per project, not a fresh incognito one: the
-            # sign-in survives between opens. The origin check above still
-            # runs on every open, so a reused loopback port cannot show
-            # another ship's page in this profile.
-            profile = project.records/'browser'
-            profile.mkdir(mode=0o700, parents=True, exist_ok=True)
-            return launch(['chromium', '--disable-gpu', '--no-first-run',
-                           '--user-data-dir='+str(profile), '--app='+ship.url+'/apps/'+name], folder)
+            session = json.dumps(ship.handoff())
+            # The window outlives this process. The session goes through a private pipe, so it is
+            # never in an argument, a file or a log.
+            shown = subprocess.Popen(['/usr/bin/python3', '-IB', str(Path(__file__).resolve()), 'window', name],
+                                     cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, start_new_session=True)
+            with shown.stdin as pipe:
+                pipe.write(session.encode())
+            return dict(launched=True, message='Opening')
         else:
             raise Refused('Unsupported action')
     return summary(project)
+
+
+def window(name):
+    """Hold one signed-in app window until it closes, in the same private Chromium that real ships get here.
+
+    Its profile is temporary, so nothing about the sign-in stays on disk, and a loopback port that
+    Omabit gives to another ship later starts clean.
+    """
+    require(NAME.fullmatch(name or ''), 'Unsafe app name.')
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import launch as software
+        import ship_window
+        session = json.loads(sys.stdin.read(65536))
+        os.posix_spawn = software.spawn  # adds --disable-gpu
+        ship_window.show(session, f"{session['origin']}/apps/{name}", 'lab-' + name)
+        return 0
+    except Exception:
+        agent_notice(f'Could not open the {name} window.')
+        return 1
 
 
 def attempt(action, name):
@@ -1160,7 +1189,7 @@ def menu_main(args):
 def main():
     parser = argparse.ArgumentParser(prog='lab', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--project', help='project folder (default: the current folder)')
-    parser.add_argument('action', choices=['menu', 'agent-start', 'create', 'new', 'list', 'recover', 'adopt', 'up', 'stop', 'status', 'check', 'push'])
+    parser.add_argument('action', choices=['menu', 'window', 'agent-start', 'create', 'new', 'list', 'recover', 'adopt', 'up', 'stop', 'status', 'check', 'push'])
     parser.add_argument('name', nargs='?', help='app name')
     parser.add_argument('app', nargs='?')
     parser.add_argument('token', nargs='?', help=argparse.SUPPRESS)
@@ -1172,6 +1201,8 @@ def main():
     try:
         if args.action == 'agent-start':
             return agent_start()
+        if args.action == 'window':
+            return window(args.name)
         if args.action == 'create':
             Runner()
             folder = new(input('App name: ').strip())

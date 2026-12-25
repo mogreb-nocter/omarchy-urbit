@@ -1,0 +1,58 @@
+#!/usr/bin/python3 -IB
+"""Stands in for Chromium: answers the private-pipe calls ship_window.py makes, then closes.
+
+Writes down which page it could really see, and whether any process here showed the session or the login code.
+"""
+import json
+import os
+from pathlib import Path
+import sys
+import urllib.error
+import urllib.request
+
+if Path('/tmp/fake/no-window').exists():
+    sys.exit(1)
+start = next(a[6:] for a in sys.argv if a.startswith('--app='))
+cookie, buf = {}, b''
+
+
+def exposed(secret):
+    for name in ('cmdline', 'environ'):
+        for path in Path('/proc').glob('[0-9]*/' + name):
+            try:
+                if secret.encode() in path.read_bytes():
+                    return True
+            except OSError:
+                pass
+    return False
+
+
+def visit(url):
+    header = {'Cookie': f"{cookie['name']}={cookie['value']}"} if cookie else {}
+    with urllib.request.urlopen(urllib.request.Request(url, headers=header)) as reply:
+        return 'login' if '/~/login' in reply.url else 'app'
+
+
+while True:
+    chunk = os.read(3, 65536)
+    if not chunk:
+        break
+    buf += chunk
+    while b'\0' in buf:
+        raw, buf = buf.split(b'\0', 1)
+        call = json.loads(raw)
+        method, params, result = call['method'], call['params'], {}
+        if method == 'Target.getTargets':
+            result = dict(targetInfos=[dict(type='page', url=start, targetId='t')])
+        elif method == 'Target.attachToTarget':
+            result = dict(sessionId='s')
+        elif method == 'Network.setCookie':
+            cookie, result = params, dict(success=True)
+        elif method == 'Page.navigate':
+            note = dict(url=params['url'], sees=visit(params['url']), gpu='--disable-gpu' not in sys.argv,
+                        session_shown=exposed(cookie['value']), code_shown=exposed('SECRET'))
+            with open('/tmp/fake/launched', 'a') as log:
+                log.write('chromium ' + json.dumps(note) + '\n')
+        os.write(4, json.dumps(dict(id=call['id'], result=result)).encode() + b'\0')
+        if method == 'Target.detachFromTarget':
+            sys.exit()
