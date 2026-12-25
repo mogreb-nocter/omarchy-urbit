@@ -736,6 +736,17 @@ class Ship:
             e.close()
             return False
 
+    def live_revision(self, desk):
+        seen = self.desk(desk)[0]
+        require(seen.get('exists'), f'%{desk} is not on {self.name}.')
+        require(type(seen.get('revision')) is int, f'%{desk} revision unknown on {self.name}.')
+        return seen['revision']
+
+    def fresh_session(self):
+        """Drop the cached opener so the next call re-observes the origin first."""
+        self.web = None
+        return self.session()
+
 
 class Stuck(Refused):
     def __init__(self, ship, desk):
@@ -872,6 +883,30 @@ def frozen(project, desk):
         yield root
 
 
+def source_hash(root):
+    """Hash of every frozen file, in sorted order. The same scheme at push and
+    smoke time; never the runner's stage digest or a Clay revision."""
+    h = hashlib.sha256()
+    for path in sorted(p for p in root.rglob('*') if p.is_file()):
+        h.update(str(path.relative_to(root)).encode())
+        h.update(b'\0')
+        h.update(path.read_bytes())
+        h.update(b'\0')
+    return h.hexdigest()
+
+
+def progress_entry(record, ship):
+    value = record.get(ship) if isinstance(record, dict) else None
+    if isinstance(value, str):
+        return {'outcome': value}
+    return value if isinstance(value, dict) else None
+
+
+def progress_outcome(record, ship):
+    entry = progress_entry(record, ship)
+    return entry.get('outcome') if entry else None
+
+
 def check(project, desk, ships):
     with frozen(project, desk) as root:
         return compile_snapshot(desk, ships[0], root)
@@ -908,10 +943,11 @@ def deploy(project, desk, ships, root):
         ship.create(desk + '-check')
         ship.commit(desk + '-check', root, digest)
         rehearse(ship, desk, root)
-    outcomes = {s.name: 'not attempted' for s in ships}
+    outcomes = {s.name: {'outcome': 'not attempted'} for s in ships}
+    local_hash = source_hash(root)
     for ship in ships:
         stage('Updating', ship.name)
-        outcomes[ship.name] = 'unverified'
+        outcomes[ship.name] = {'outcome': 'unverified'}
         project.record(project.progress, outcomes)
         ship.create(desk)
         pushed, changed = ship.commit(desk, root, digest)
@@ -919,9 +955,48 @@ def deploy(project, desk, ships, root):
         ship.activate(desk)
         stage('Verifying', ship.name)
         require(ship.answers(desk, root), f'%{desk} is running on {ship.name}, but {ship.url}/apps/{desk} does not answer.')
-        outcomes[ship.name] = 'verified'
+        outcomes[ship.name] = {'outcome': 'verified', 'source_hash': local_hash,
+                               'stage_digest': pushed, 'revision': ship.live_revision(desk)}
         project.record(project.progress, outcomes)
         say(f'{ship.name}  {"updated" if changed else "already current"}  {ship.url}/apps/{desk}')
+
+
+def eligible(project, desk, ships):
+    """Refuse a smoke run unless a complete, current push is proven on both
+    members. Reads only; performs no application action. Caller holds the lock."""
+    require(desk == 'hello', 'Smoke tests are bound to %hello in this pilot.')
+    require(not project.pending.exists(), 'Interrupted operation. Run ./lab recover first.')
+    require(project.binding.exists(), 'Workspace not adopted. Run ./lab adopt first.')
+    require([s.name for s in ships] == list(SHIPS), 'Smoke needs exactly ~zod and ~nec, in order.')
+    try:
+        record = json.loads(project.progress.read_text())
+    except (OSError, ValueError):
+        raise Refused('No push evidence. Push %hello first with ./lab push.') from None
+    require(isinstance(record, dict), 'No push evidence. Push %hello first with ./lab push.')
+    evidence = {}
+    for ship in ships:
+        entry = progress_entry(record, ship.name)
+        require(entry and entry.get('outcome') == 'verified',
+                f'Push is not complete on {ship.name}. Push %hello first with ./lab push.')
+        require(entry.get('source_hash') and entry.get('stage_digest')
+                and type(entry.get('revision')) is int,
+                f'Push evidence for {ship.name} has no digest evidence. Push %hello again first.')
+        evidence[ship.name] = entry
+    hashes = {entry['source_hash'] for entry in evidence.values()}
+    require(len(hashes) == 1, 'Push evidence disagrees between members.')
+    for ship in ships:  # Revalidate origins before any application action.
+        ship.origin(project.state)
+    with frozen(project, desk) as root:
+        require(source_hash(root) == evidence[ships[0].name]['source_hash'],
+                'Source changed since the last push. Run ./lab check, then ./lab push.')
+        for ship in ships:
+            require(ship.live_revision(desk) == evidence[ship.name]['revision'],
+                    f'%{desk} revision changed on {ship.name}. Push %hello again first.')
+            require(ship.answers(desk, root),
+                    f'%{desk} does not answer on {ship.name}. Push %hello again first.')
+    return dict(desk=desk, source_hash=hashes.pop(), pair=list(SHIPS),
+                revisions={s.name: evidence[s.name]['revision'] for s in ships},
+                stage_digests={s.name: evidence[s.name]['stage_digest'] for s in ships})
 
 
 def status(project):
@@ -1011,8 +1086,9 @@ def summary(project):
         return dict(power='stop', partial=True, message='Last attempt did not finish · stop, then start')
     if project.progress.exists():
         result = json.loads(project.progress.read_text())
-        if not all(result.get(s) == 'verified' for s in SHIPS):
-            return dict(power='stop', message='Partial · ' + ' / '.join(s + ' ' + result[s] for s in SHIPS))
+        if not all(progress_outcome(result, s) == 'verified' for s in SHIPS):
+            return dict(power='stop', message='Partial · ' + ' / '.join(
+                f'{s} {progress_outcome(result, s)}' for s in SHIPS))
     try:
         for member in state['members']:
             Ship(project, member).origin(state)
@@ -1178,7 +1254,7 @@ def attempt(action, name):
             message = 'Review ./lab adopt'
         if action == 'push' and name and NAME.fullmatch(name):
             result = read_record(records(name)/'push.json')
-            if any(v == 'unverified' for v in result.values()) and not isinstance(exc, Unready):
+            if any(progress_outcome(result, s) == 'unverified' for s in SHIPS) and not isinstance(exc, Unready):
                 message = 'Partial · ./lab status'
         return dict(ok=False, message=message)
 
