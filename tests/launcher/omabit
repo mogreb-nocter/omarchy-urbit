@@ -1,0 +1,161 @@
+#!/usr/bin/python3
+"""A pretend Omabit command and runner. State is one JSON file; every submission is logged."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import sys
+import time
+
+ROOT = Path('/tmp/fake')
+MODE, DELAY = os.getenv('MODE', ''), float(os.getenv('DELAY', '0'))
+a, tool = sys.argv[1:], Path(sys.argv[0]).name
+flag = lambda name: a[a.index(name) + 1]
+
+
+def show(value):
+    print(json.dumps(value, separators=(',', ':')), flush=True)
+
+
+def refuse(status, code, desk=False):
+    text = f'runner returned HTTP {status} ({code}): private detail login_code=SECRET'
+    print(json.dumps({'error': text}) if desk else text, file=sys.stderr)
+    sys.exit(1)
+
+
+class State:
+    def __enter__(self):
+        self.lock = open(ROOT/'lock', 'a')
+        fcntl.flock(self.lock, fcntl.LOCK_EX)
+        path = ROOT/'state.json'
+        self.data = json.loads(path.read_text()) if path.exists() else dict(
+            power=os.getenv('POWER', 'running'), blocked=os.getenv('BLOCKED') == '1', revision=1, ops={}, desks={}, stages={}, deskops={})
+        for op in self.data['ops'].values():
+            if op['status'] == 'running' and time.time() > op['end']:
+                # Omabit will not start a container that exited; a failure then blocks Start until reconcile.
+                if op['action'] == 'up' and 'exited' in self.data['power']:
+                    op['status'], self.data['blocked'] = 'failed', True
+                    continue
+                op['status'] = 'succeeded'
+                self.data['power'] = 'running' if op['action'] == 'up' else 'stopped'
+                if op['action'] == 'reconcile':
+                    self.data['blocked'] = False
+        return self.data
+
+    def __exit__(self, *_):
+        temporary = ROOT/'state.tmp'
+        temporary.write_text(json.dumps(self.data))
+        temporary.replace(ROOT/'state.json')
+        self.lock.close()
+
+
+def submitted(*words):
+    with open(ROOT/'submitted', 'a') as f:
+        print(*words, file=f)
+
+
+def project(s):
+    power = (s['power'].split(',') * 2)[:2]  # "running,exited" sets the two ships apart
+    return dict(id='a'*32, runner_id='r1', generation=1, revision=s['revision'], recovery_required=s['blocked'],
+                manifest=dict(project='hello'), members=[
+        dict(state=power[n], published_http_port=9001+n, container_id='c', config=dict(id=i, ship='~'+i, login_code='x'))
+        for n, i in enumerate(('zod', 'nec'))])
+
+
+if tool == 'urbit-collector':
+    if a == ['runners']:
+        show([dict(name='local', runner_id='r1')])
+    else:
+        show(dict(runner_id='r1', access_role='operator', mode='development-managed',
+                  features=[] if MODE == 'stock' else ['project-workspace-desks-v1']))
+    sys.exit()
+
+if a[0] == 'project':
+    act = a[1]
+    if act == 'init':
+        Path(flag('--manifest')).write_text(json.dumps(dict(project=flag('--project'), defaults={}, ships=[
+            dict(id=i, ship='~'+i) for i in ('zod', 'nec')])))
+        show({})
+    elif act == 'observe':
+        with open(ROOT/'observed', 'a') as f:
+            print('observe', file=f)
+        time.sleep(DELAY)
+        with State() as s:
+            show(dict(state=project(s)))
+    elif act in ('list', 'status'):
+        with State() as s:
+            show([project(s)] if act == 'list' else project(s))
+    elif act == 'operation':
+        with State() as s:
+            op = s['ops'].get(flag('--request-id'))
+        if not op:
+            refuse(404, 'workspace_not_found')
+        show(dict(request=dict(request_id=flag('--request-id'), project='hello', action=op['action']), status=op['status']))
+    else:
+        time.sleep(float(os.getenv('BEFORE', '0')))
+        request = flag('--request-id')
+        show(dict(project='hello', request_id=request, status='submitting'))
+        submitted(act, request)
+        with State() as s:
+            live = 'running' in s['power']
+            if s['blocked'] and act == 'up' or act == 'reconcile' and (live or '--acknowledge' not in a):
+                refuse(409, 'workspace_error')
+        if MODE == 'refuse':
+            refuse(409, 'workspace_error')
+        with State() as s:
+            s['revision'] += 1
+            s['ops'][request] = dict(action=act, status='running', end=time.time() + float(os.getenv('TAKES', '1.5')))
+        show(dict(status='accepted'))
+        while True:
+            time.sleep(0.1)
+            with State() as s:
+                end = s['ops'][request]['status']
+            if end != 'running':
+                break
+        show(dict(status=end))
+        sys.exit(end != 'succeeded')
+    sys.exit()
+
+time.sleep(0.05)
+with State() as s:
+    act = a[0]
+    where = [flag('--instance'), flag('--desk')] if '--instance' in a else None
+    key = '/'.join(where) if where else None
+    target = dict(project_id='a'*32, generation=1, instance_id=where[0], desk=where[1], creator='manifest-workspace') if where else None
+    fresh = lambda **kw: dict(intent=dict(id=f'{act}-{time.time_ns()}', target=target, runtime_id='c', **kw))
+    if act == 'desk-inspect':
+        allow = dict(value='allow')
+        show(dict(permissions=dict(create_desk=allow, commit=allow), observation=dict(
+            observation=dict(exists=key in s['desks'], revision=1), selection=dict(target=target))))
+    elif act == 'desk-app-status':
+        live = [dict(name='hello', live=True)] if s['desks'].get(key) == 'live' else []
+        show(dict(observation=dict(application=dict(agents=live, expected_agents=['hello']))))
+    elif act == 'desk-plan-create':
+        show(fresh(action='create', where=key))
+    elif act == 'desk-plan-stage':
+        text = ''.join(p.read_text() for p in sorted(Path(flag('--source-dir')).rglob('*')) if p.is_file())
+        show(fresh(action='stage', where=key, source_digest=str(len(text))))
+    elif act == 'desk-plan-release':
+        show(fresh(action='release', where=key))
+    elif act == 'desk-plan-commit':
+        old = s['stages'][flag('--stage-id')]
+        show(dict(intent=dict(intent=dict(old, id=f'commit-{time.time_ns()}', action='commit', runtime_id='c')),
+                  review=dict(conflict_count=0, change_count=1)))
+    elif act == 'desk-stage-discard':
+        s['stages'].pop(flag('--id'), None)
+        show({})
+    elif act == 'desk-operation':
+        op = s['deskops'].get(flag('--id'))
+        if not op:
+            refuse(404, 'desk_operation_not_found', True)
+        show(dict(receipt=dict(intent=op, steps=[dict(state='observed')])))
+    else:
+        plan = json.loads(flag('--plan-json') if '--plan-json' in a else Path(flag('--plan-file')).read_text())
+        intent = plan['intent'].get('intent', plan['intent'])
+        submitted(act, intent['where'], intent['id'])
+        if act == 'desk-stage':
+            s['stages'][intent['id']] = intent
+        else:
+            s['deskops'][intent['id']] = intent
+            s['desks'][intent['where']] = 'live' if act == 'desk-release' else s['desks'].get(intent['where'], 'idle')
+        show(dict(receipt=dict(intent=intent)))

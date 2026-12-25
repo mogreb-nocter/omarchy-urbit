@@ -20,6 +20,7 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import struct
 import subprocess
 import sys
 import time
@@ -34,8 +35,31 @@ SHIPS = ('~zod', '~nec')
 LOCATION = re.compile(r'/(\S+?)/(\w+)::?<?\[([\d.]+) ([\d.]+)\]\.\[([\d.]+) ([\d.]+)\]>?')
 
 
+# The runner's own words for "I have no such request", and its outright refusals.
+MISSING = ('workspace_not_found', 'desk_operation_not_found', 'source_stage_not_found')
+ANSWER = re.compile(r'(?:\{"error":\s*")?runner returned HTTP (\d{3}) \(([a-z][a-z0-9_]{0,63})\)')
+# Nothing is running in these states. Docker says "exited" when Omabit did not do the stopping,
+# such as a computer shutdown; Omabit then wants a Stop before the next Start.
+IDLE = {'stopped', 'exited', 'dead', 'absent', 'created', 'uninitialized'}
+UNSETTLED = {'exited', 'dead'}
+# The file types every new desk starts with.
+MARKS = {'noun', 'hoon', 'txt', 'kelvin'}
+JOBS = dict(up='Starting ships', stop='Stopping ships', push='Checking', open='Opening app', recover='Reading receipt')
+
+
 class Refused(Exception):
-    pass
+    code = None
+
+
+class Unready(Refused):
+    """This computer cannot run Lab's ships yet. The first line is short enough for the menu."""
+
+
+class Answered(Refused):
+    """The runner itself replied with an error. Only its fixed code is kept, never its text."""
+    def __init__(self, status, code):
+        super().__init__(f'Omabit refused the request ({code}).')
+        self.status, self.code = status, code
 
 
 def require(ok, why='Omabit returned something unexpected. Nothing further was done.'):
@@ -47,6 +71,54 @@ def say(*lines):
     print(*lines, sep='\n', flush=True)
 
 
+def write_record(path, data):
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode='w', delete=False) as tmp:
+        json.dump(data, tmp)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+    os.replace(tmp.name, path)
+    fd = os.open(path.parent, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def read_record(path):
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+# These locks can be tested without taking them, so looking never gets in a writer's way.
+# A child that inherits the file keeps the lock after its parent dies.
+
+OFD_GETLK, OFD_SETLK = 36, 37  # Linux constants. Some Python builds do not name them.
+
+
+def grab(file):
+    try:
+        fcntl.fcntl(file, OFD_SETLK, struct.pack('hhqqi4x', fcntl.F_WRLCK, 0, 0, 0, 0))
+        return True
+    except (BlockingIOError, PermissionError):
+        return False
+
+
+def held(path):
+    try:
+        with open(path, 'rb') as file:
+            reply = fcntl.fcntl(file, OFD_GETLK, struct.pack('hhqqi4x', fcntl.F_WRLCK, 0, 0, 0, 0))
+    except FileNotFoundError:
+        return False
+    return struct.unpack('hhqqi4x', reply)[0] != fcntl.F_UNLCK
+
+
+def boot():
+    return Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+
+
 # --- Omabit ------------------------------------------------------------------
 
 @functools.cache
@@ -56,21 +128,31 @@ def tools():
     try:
         active = json.loads(state.read_text())['profiles']['default']['active']
     except (OSError, ValueError, KeyError):
-        raise Refused('Omabit is not set up on this computer.') from None
-    require(isinstance(active, str) and HEX.fullmatch(active), 'Omabit has no active release.')
+        raise Unready('Omabit is not set up yet\nFinish Omabit setup on this computer first.') from None
+    if not (isinstance(active, str) and HEX.fullmatch(active)):
+        raise Unready('Omabit is not set up yet\nIt has no active release.')
     return Path(os.getenv('XDG_CACHE_HOME') or HOME/'.cache') / 'omabit/releases' / active / 'bin'
 
 
-def run(tool, *args, timeout=60, codes=(0,)):
+def run(tool, *args, timeout=60, codes=(0,), evidence=None):
+    """Evidence is (stdout path, stderr path, lock): what is left to read if Lab dies mid-request."""
+    argv = [str(tools()/tool), *map(str, args)]
     try:
-        reply = subprocess.run([str(tools()/tool), *map(str, args)], stdin=subprocess.DEVNULL,
-                               capture_output=True, text=True, timeout=timeout)
+        if evidence:
+            out, err, gate = evidence
+            with open(out, 'w') as o, open(err, 'w') as e:
+                reply = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=o, stderr=e,
+                                       pass_fds=(gate,), timeout=timeout)
+            reply.stdout, reply.stderr = out.read_text(), err.read_text()
+        else:
+            reply = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
     except FileNotFoundError:
-        raise Refused('The active Omabit release is missing its tools. Reload Omabit.') from None
+        raise Unready('Omabit tools are missing\nReload Omabit, then try again.') from None
     if reply.returncode not in codes:
         # Never echo CLI errors: nested workspace records contain credentials.
-        if 'desk_outcome_unresolved' in reply.stdout + reply.stderr:
-            raise Refused('desk_outcome_unresolved')
+        answer = ANSWER.match(reply.stderr.strip())
+        if answer:
+            raise Answered(int(answer[1]), answer[2])
         raise Refused('Omabit unavailable or request refused. Check Setup and saved operations.')
     # Project operations print a progress record per line. The last one is the result.
     text, result = reply.stdout.strip(), None
@@ -80,17 +162,40 @@ def run(tool, *args, timeout=60, codes=(0,)):
     return result
 
 
+def blocked(state):
+    """Omabit refuses Start after an operation that failed part way, until someone acknowledges it."""
+    operation = state.get('operation') or {}
+    return bool(state.get('recovery_required') or operation.get('status') == 'interrupted'
+                or any(m['state'] == 'absent' for m in state['members']))
+
+
+def trouble(operation):
+    """Why a project request failed, in Lab's own words. Omabit's text is matched, never shown."""
+    text = str(operation.get('error') or '')
+    for sign, words in (('OOM: true', 'A ship ran out of memory'),
+                        ('readiness wait ended', 'A ship took too long to start'),
+                        ('graceful Stop timed out', 'A ship is still shutting down'),
+                        ('cannot be resumed', 'Omabit cannot resume these ships')):
+        if sign in text:
+            return words
+    return {'up': 'The ships did not start', 'stop': 'The ships did not stop'}.get(
+        operation['request']['action'], 'Omabit could not clear the last failure')
+
+
 class Runner:
     """This computer's runner only. Lab never develops on a remote host."""
     def __init__(self):
         rows = [r for r in run('urbit-collector', 'runners') if r['name'] == 'local']
-        require(len(rows) == 1, 'No local Omabit runner. Finish Omabit setup on this computer first.')
+        if len(rows) != 1:
+            raise Unready('Omabit has no local runner\nFinish Omabit setup on this computer first.')
         self.id = rows[0]['runner_id']
         hello = run('urbit-collector', '--runner', 'local', '--expected-runner-id', self.id, 'hello')
-        require(hello['runner_id'] == self.id and hello['access_role'] == 'operator'
-                and hello['mode'] == 'development-managed', 'Lab needs operator access to a development runner.')
-        require(FEATURE in hello['features'],
-                'This Omabit cannot put code on project ships yet (needs ' + FEATURE + ', Omabit PR #30).')
+        require(hello['runner_id'] == self.id)
+        if hello['access_role'] != 'operator' or hello['mode'] != 'development-managed':
+            raise Unready('Omabit is not set up for development\nLab needs operator access to a development runner.')
+        if FEATURE not in hello['features']:
+            raise Unready('Lab needs a newer Omabit\nThis version cannot put code on project ships yet '
+                          f'({FEATURE}, Omabit PR #30). Agent and Edit still work.')
 
     def omabit(self, *args, **kw):
         head = 2 if args[0] == 'project' else 1
@@ -103,6 +208,10 @@ def lab_home():
     return Path(os.getenv('URBIT_LAB') or HOME/'Work/Urbit')
 
 
+def records(name):
+    return Path(os.getenv('XDG_STATE_HOME') or HOME/'.local/state')/'urbit-lab'/name
+
+
 def projects():
     return sorted(p.parent for p in lab_home().glob('*/omabit.manifest') if (p.parent/'desks').is_dir())
 
@@ -112,6 +221,7 @@ def new(name):
     require(not name.endswith('-check'), 'Names ending in -check are reserved for the check desk.')
     folder = lab_home()/name
     require(not folder.exists(), f'{folder} already exists.')
+    Runner()  # Refuse here, before anything is created, if this Omabit cannot run the result.
     draft = folder.with_name(f'.{name}-{secrets.token_hex(4)}')
     draft.mkdir(parents=True, mode=0o700)
     try:
@@ -164,27 +274,20 @@ class Project:
         require(self.desks and all(NAME.fullmatch(d) and not d.endswith('-check') for d in self.desks),
                 'Expected at least one app folder in desks/.')
         self.runner = Runner()
-        self.records = Path(os.getenv('XDG_STATE_HOME') or HOME/'.local/state')/'urbit-lab'/self.name
+        self.records = records(self.name)
         self.records.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.binding = self.records/'binding.json'
         self.pending = self.records/'pending.json'
         self.progress = self.records/'push.json'
+        # What the last request's Omabit command printed, and a lock it holds while it runs.
+        self.sent, self.reply, self.cli = (self.records/n for n in ('request.out', 'request.err', 'request.lock'))
         self.state = None
 
     def source(self, desk):
         return self.folder/'desks'/desk
 
     def record(self, path, data):
-        with tempfile.NamedTemporaryFile(dir=self.records, mode='w', delete=False) as tmp:
-            json.dump(data, tmp)
-            tmp.flush()
-            os.fsync(tmp.fileno())
-        os.replace(tmp.name, path)
-        fd = os.open(self.records, os.O_DIRECTORY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+        write_record(path, data)
 
     def observe(self):
         state = self.runner.omabit('project', 'observe', '--project', self.name)['state']
@@ -199,7 +302,9 @@ class Project:
                 and re.fullmatch('[a-f0-9]{32}', state['id']) and state['generation'] > 0
                 and pair([m['config'] for m in state['members']]) == ids, 'Workspace identity mismatch.')
         info = self.folder.stat()
-        return state, dict(folder=str(self.folder), inode=info.st_ino, device=info.st_dev, runner=self.runner.id,
+        # No st_dev: a remount / device renumber must not brick every Lab action
+        # (folder + inode + workspace + generation + runner already pin it).
+        return state, dict(folder=str(self.folder), inode=info.st_ino, runner=self.runner.id,
                            workspace=state['id'], generation=state['generation'], members=ids)
 
     def adopt(self, confirmation):
@@ -216,7 +321,9 @@ class Project:
             self.state = None
             return None
         state, identity = self.observe()
-        require(identity == json.loads(self.binding.read_text()), 'Workspace changed. Review ./lab adopt first.')
+        saved = json.loads(self.binding.read_text())
+        saved.pop('device', None)  # bindings written before st_dev was dropped
+        require(identity == saved, 'Workspace changed. Review ./lab adopt first.')
         self.state = state
         return state
 
@@ -234,18 +341,12 @@ class Project:
         """One writer per project, so a person and an agent cannot push at once."""
         self.records.mkdir(mode=0o700, exist_ok=True)
         with open(self.records/'lock', 'a') as f:
-            try:
-                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise Refused('Another Lab command is using this project.') from None
+            require(grab(f), 'Another Lab command is using this project.')
             require(recovery or not self.pending.exists(), 'Interrupted operation. Run ./lab recover; do not retry.')
             key = json.loads(self.binding.read_text())['workspace'] if self.binding.exists() else self.name
             scope = hashlib.sha256(f'{self.runner.id}:{key}'.encode()).hexdigest()
             with open(self.records.parent/(scope+'.lock'), 'a') as workspace:
-                try:
-                    fcntl.flock(workspace, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    raise Refused('Another Lab command holds this workspace.') from None
+                require(grab(workspace), 'Another Lab command holds this workspace.')
                 yield
 
     def save(self, name, data):
@@ -257,39 +358,118 @@ class Project:
     def begin(self, kind, operation, **details):
         require(not self.pending.exists(), 'Interrupted. Run ./lab recover.')
         self.record(self.pending, dict(kind=kind, id=operation, runner=self.runner.id,
-                                      folder=str(self.folder), **details))
+                                      folder=str(self.folder), phase='ready', **details))
+
+    def submit(self, *args, timeout=60):
+        """Send the pending request once, leaving evidence of how far it got."""
+        with open(self.cli, 'a') as gate:
+            require(grab(gate), 'An earlier Omabit command is still finishing.')
+            self.sent.unlink(missing_ok=True)
+            self.reply.unlink(missing_ok=True)
+            self.record(self.pending, dict(json.loads(self.pending.read_text()), phase='sent', boot=boot()))
+            return self.runner.omabit(*args, timeout=timeout, evidence=(self.sent, self.reply, gate.fileno()))
 
     def finish(self, result):
         self.save('receipt', dict(request=json.loads(self.pending.read_text()), result=result))
         self.pending.unlink()
+        self.sent.unlink(missing_ok=True)
+        self.reply.unlink(missing_ok=True)
 
-    def recover(self):
-        require(self.pending.exists(), 'No pending operation.')
-        p = json.loads(self.pending.read_text())
-        require(p['runner'] == self.runner.id and p['folder'] == str(self.folder))
-        if p['kind'] == 'project':
-            op = self.runner.omabit('project', 'operation', '--project', self.name, '--request-id', p['id'])
-            req = op['request']
-            require(req['request_id'] == p['id'] and req['project'] == self.name and req['action'] == p['action'])
-            require(op['status'] in ('succeeded', 'failed', 'interrupted'), 'Project still pending.')
-            if op['status'] == 'succeeded' and p['first']:
-                state, identity = self.observe()
-                require(state['operation']['request']['request_id'] == p['id'], 'First-start identity unknown.')
-                self.record(self.binding, identity)
-            self.finish(op['status'])
-            require(op['status'] == 'succeeded', 'Project operation failed or interrupted. Inspect Omabit.')
-        else:
-            self.refresh()
-            require(p['target']['project_id'] == self.state['id'] and p['target']['generation'] == self.state['generation'])
+    def lookup(self, p):
+        """The runner's own record of a request. None only when the runner says it has none."""
+        try:
+            if p['kind'] == 'project':
+                op = self.runner.omabit('project', 'operation', '--project', self.name, '--request-id', p['id'])
+                req = op['request']
+                require(req['request_id'] == p['id'] and req['project'] == self.name and req['action'] == p['action'])
+                return op
             command = 'desk-stage-status' if p['kind'] == 'stage' else 'desk-operation'
             receipt = self.runner.omabit(command, '--id', p['id'])['receipt']
             require(receipt['intent']['id'] == p['id'] and receipt['intent']['target'] == p['target'])
-            result = 'uploaded' if p['kind'] == 'stage' else receipt['steps'][-1]['state']
-            require(result in ('uploaded', 'observed', 'blocked', 'rejected'), 'Still unresolved. Do not retry.')
-            self.finish(result)
-            say(result)
+            return receipt
+        except Answered as e:
+            if e.status == 404 and e.code in MISSING:
+                return None
+            raise
 
-    def power(self, action):
+    def never(self, p):
+        """Why a request the runner has no record of cannot arrive later either, or None if it might."""
+        if p.get('phase') == 'ready':
+            return 'The request was never sent.'
+        if p.get('phase') != 'sent':
+            return None
+        # Omabit prints "submitting" before it sends a project request.
+        if not self.sent.exists() or (p['kind'] == 'project' and
+                                      not re.search(r'"status":\s*"submitting"', self.sent.read_text())):
+            return 'The request was never sent.'
+        reply = self.reply.read_text().strip() if self.reply.exists() else ''
+        answer = ANSWER.match(reply)
+        if answer and answer[1] in ('400', '403', '404', '409'):
+            return f'Omabit refused the request ({answer[2]}).'
+        # A failed write says "outcome uncertain" instead, so this was a read before it.
+        if p['kind'] != 'project' and re.match(r'(\{"error":\s*")?send runner request: ', reply):
+            return 'The request was never sent.'
+        if p['boot'] != boot():
+            return 'The computer restarted before Omabit accepted the request.'
+        if p['kind'] == 'project' and 'revision' in p:
+            try:
+                revision = self.runner.omabit('project', 'status', '--project', self.name)['revision']
+            except Answered:
+                return None
+            # Omabit only accepts a request made for the current revision. Look again after reading it.
+            if revision > p['revision'] and self.lookup(p) is None:
+                return 'The project has changed since, so Omabit can no longer accept the request.'
+        return None
+
+    def discard(self, p):
+        """Clear a request the runner has no record of, but only if it cannot still arrive."""
+        why = self.never(p)
+        require(why, 'Omabit has no record of this yet\nIt may still arrive, so Lab stays blocked. '
+                     'See "If Recover stays blocked" in docs/lab.md.')
+        self.finish('not accepted')
+        return why
+
+    def recover(self):
+        """Read what became of the pending request. Never sends it again."""
+        require(self.pending.exists(), 'Nothing to recover.')
+        p = json.loads(self.pending.read_text())
+        require(p['runner'] == self.runner.id and p['folder'] == str(self.folder))
+        if p['kind'] != 'project':
+            self.refresh()
+            require(self.state and p['target']['project_id'] == self.state['id']
+                    and p['target']['generation'] == self.state['generation'])
+        working = held(self.cli)  # Before the lookup: a command that ends later may have been accepted.
+        found = self.lookup(p)
+        if found is None:
+            require(not working, 'Omabit is still working on it\nRecover again when it finishes.')
+            why = self.discard(p)
+            return 'not accepted', why + ' Nothing was changed.'
+        if p['kind'] == 'project':
+            result = found['status']
+            require(result in ('succeeded', 'failed', 'interrupted'),
+                    'Omabit is still working on it\nRecover again when it finishes.')
+            if p['first']:
+                # Ours either way: a first start that failed can then be tried again.
+                try:
+                    state, identity = self.observe()
+                    require(state['operation']['request']['request_id'] == p['id'], 'First-start identity unknown.')
+                    self.record(self.binding, identity)
+                except (Refused, OSError, ValueError, KeyError, TypeError):
+                    if result == 'succeeded':
+                        raise
+            why = 'Omabit finished it.' if result == 'succeeded' else trouble(found) + ' · see ./lab status'
+        else:
+            result = 'uploaded' if p['kind'] == 'stage' else found['steps'][-1]['state']
+            require(result != 'uncertain', 'Outcome still unknown · do not retry\n'
+                    'Omabit cannot tell whether this reached the ship. See "When a desk is stuck" in docs/lab.md.')
+            why = dict(uploaded='The files were uploaded.', observed='The ship has this change.',
+                       blocked='Omabit blocked it before the ship.', rejected='The ship rejected it.',
+                       interrupted='It never reached the ship.').get(result)
+            require(why, 'Omabit is still working on it\nRecover again when it finishes.')
+        self.finish(result)
+        return result, why
+
+    def power(self, action, acknowledge=False):
         state = self.refresh()
         if not state:
             manifest = json.loads((self.folder/'omabit.manifest').read_text())
@@ -298,18 +478,40 @@ class Project:
                     'First start requires exactly zod and nec.')
         args = ['--project', self.name] if state else ['--manifest', self.folder/'omabit.manifest']
         require(state or action == 'up', f'{self.name} has no ships yet. Run: ./lab up')
-        request = f'lab-{action}-{secrets.token_hex(12)}'
-        self.save(action, dict(request_id=request, project=self.name))
+        if state and action == 'up':
+            states = {m['state'] for m in state['members']}
+            if blocked(state) or states & UNSETTLED:
+                require(states <= IDLE, 'Stop the ships first, then start them')
+            if blocked(state):
+                require(acknowledge, 'The last start or stop did not finish\nOmabit wants that acknowledged first. '
+                                     'It checks both ships and deletes no ship data. Run: ./lab up --acknowledge')
+                self.ask('reconcile', state, args, '--acknowledge')
+                state = self.refresh()
+            elif states & UNSETTLED:
+                self.ask('stop', state, args)
+                state = self.refresh()
         if not state:
             say('First start: Omabit downloads and boots two ships. This can take a while.')
-        self.begin('project', request, action=action, first=not state)
-        self.runner.omabit('project', action, *args, '--revision', str(state['revision'] if state else 0), '--request-id', request, timeout=1800)
-        self.recover()
+        self.ask(action, state, args)
         self.refresh()
-        wanted = 'running' if action == 'up' else 'stopped'
-        require(all(m['state'] in ((wanted,) if action == 'up' else ('stopped', 'exited'))
-                    for m in self.state['members']), 'Omabit finished, but the ships are not all ' + wanted + '.')
-        say(f'{self.name}: ships {wanted}.')
+        wanted = {'running'} if action == 'up' else IDLE
+        require(all(m['state'] in wanted for m in self.state['members']),
+                'Omabit finished, but the ships are not all ' + ('running.' if action == 'up' else 'stopped.'))
+        say(f"{self.name}: ships {'running' if action == 'up' else 'stopped'}.")
+
+    def ask(self, action, state, args, *flags):
+        """Send one project request, then go by Omabit's own record of it."""
+        request = f'lab-{action}-{secrets.token_hex(12)}'
+        revision = state['revision'] if state else 0
+        self.save(action, dict(request_id=request, project=self.name))
+        self.begin('project', request, action=action, first=not state, revision=revision)
+        try:
+            self.submit('project', action, *args, *flags, '--revision', str(revision), '--request-id', request,
+                        timeout=1800)
+        except Refused:
+            pass  # The receipt decides, not the command's exit.
+        result, why = self.recover()
+        require(result == 'succeeded', why)
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -353,8 +555,9 @@ class Ship:
                           f'Choose {self.project.name} / {self.member["config"]["id"]}, allow both, leave Publish '
                           'blocked, then Save permissions.')
 
-    def origin(self):
-        state = self.project.refresh()
+    def origin(self, state=None):
+        """Observe again before acting. Display alone may pass the observation it already has."""
+        state = state or self.project.refresh()
         m = next(m for m in state['members'] if m['config']['ship'] == self.name)
         port = m.get('published_http_port')
         require(type(port) is int and 0 < port <= 65535 and self.url == f'http://127.0.0.1:{port}'
@@ -409,25 +612,40 @@ class Ship:
             require(intent['runtime_id'] == self.member['container_id'], 'Container changed.')
         self.project.begin(kind, intent['id'], target=intent['target'])
 
+    def send(self, *args):
+        """Submit the prepared request once. If the reply was lost, use the runner's record of it."""
+        try:
+            return self.project.submit(*args)
+        except Refused as e:
+            pending = json.loads(self.project.pending.read_text())
+            found = self.project.lookup(pending)
+            if found is not None:
+                return dict(receipt=found)
+            why = self.project.discard(pending)
+            if e.code == 'desk_outcome_unresolved':
+                raise Stuck(self, pending['target']['desk']) from None
+            raise Refused(f'{self.name}: {why} Nothing was changed.') from None
+
     def follow(self, plan, desk):
         intent = plan['intent']
         operation = intent.get('intent', intent)['id']
+        final = ('observed', 'blocked', 'rejected', 'interrupted')
         for _ in range(180):
             receipt = self.omabit('desk-operation', '--id', operation)['receipt']
             require(receipt['intent']['id'] == operation)
             self.target(receipt['intent']['target'], desk)
-            steps = receipt['steps']
-            if steps[-1]['state'] in ('observed', 'uncertain', 'blocked', 'rejected', 'interrupted'):
+            state = receipt['steps'][-1]['state']
+            if state in (*final, 'uncertain'):
                 break
             time.sleep(1)
-        state = steps[-1]['state']
-        if state in ('observed', 'blocked', 'rejected'):
+        if state in final:
             self.project.finish(state)
         if state != 'observed':
             self.project.save('receipt', dict(operation=operation, ship=self.name, desk=desk, state=state))
         if state == 'uncertain':
             raise Stuck(self, desk)
-        require(state == 'observed', f'{self.name} did not accept the change to %{desk} ({state}).')
+        require(state in final, f'{self.name} is still applying %{desk}. Recover when it finishes; do not push again.')
+        require(state == 'observed', f'{self.name} did not get the change to %{desk} ({state}).')
 
     def create(self, desk):
         if self.desk(desk)[0]['exists']:
@@ -435,7 +653,7 @@ class Ship:
         plan = self.omabit('desk-plan-create', '--instance', self.instance, '--desk', desk)
         self.project.save('create', plan)
         self.prepare(plan, desk)
-        self.omabit('desk-create', '--plan-json', json.dumps(plan))
+        self.send('desk-create', '--plan-json', json.dumps(plan))
         self.follow(plan, desk)
 
     def commit(self, desk, source, expected=None):
@@ -451,7 +669,7 @@ class Ship:
         self.project.record(note, dict(id=upload['id'], digest=upload['source_digest'], target=upload['target']))
         self.project.save('upload', plan)
         self.prepare(plan, desk, 'stage')
-        stage = self.omabit('desk-stage', '--plan-json', json.dumps(plan), *where)['receipt']['intent']
+        stage = self.send('desk-stage', '--plan-json', json.dumps(plan), *where)['receipt']['intent']
         require(stage == upload, 'Stage receipt or digest changed.')
         self.project.finish('uploaded')
         plan = self.omabit('desk-plan-commit', '--stage-id', stage['id'])
@@ -466,12 +684,7 @@ class Ship:
         if review['change_count']:
             path = self.project.save('commit', plan)
             self.prepare(plan, desk)
-            try:
-                self.omabit('desk-commit', '--plan-file', path)
-            except Refused as e:
-                if 'desk_outcome_unresolved' in str(e):
-                    raise Stuck(self, desk) from None
-                raise
+            self.send('desk-commit', '--plan-file', path)
             self.follow(plan, desk)
         self.sweep()
         return stage['source_digest'], review['change_count']
@@ -485,7 +698,7 @@ class Ship:
             try:
                 self.omabit('desk-stage-discard', '--id', stage['id'], '--source-digest', stage['digest'])
             except Refused as e:
-                if 'not_found' not in str(e):
+                if e.code != 'source_stage_not_found':
                     continue
             note.unlink()
 
@@ -498,8 +711,9 @@ class Ship:
             return [a for a in app['expected_agents'] if a not in live]
         if missing():
             plan = self.omabit('desk-plan-release', '--instance', self.instance, '--desk', desk, '--action', 'activate-local')
+            path = self.project.save('activate', plan)
             self.prepare(plan, desk)
-            self.omabit('desk-release', '--plan-file', self.project.save('activate', plan))
+            self.send('desk-release', '--plan-file', path)
             self.follow(plan, desk)
         require(not missing(), f'%{desk} is on {self.name}, but its agent is not running.')
 
@@ -533,6 +747,17 @@ def jam(atom):
 
 
 # --- Check and push ----------------------------------------------------------
+
+def stage(*words):
+    """Say which step this is. A menu job also keeps it where a reopened menu can read it."""
+    print(*words, file=sys.stderr, flush=True)
+    if stage.job:
+        path, note = stage.job
+        write_record(path, dict(note, stage=' '.join(words)))
+
+
+stage.job = None
+
 
 def explain(log, root):
     """Reduce a Clay build failure to the place it points at and what the ship said."""
@@ -629,6 +854,12 @@ def frozen(project, desk):
             require(not target.is_symlink())
             target.chmod(0o400)
         require((root/'app'/f'{desk}.hoon').is_file(), 'Missing main agent.')
+        for path in sorted(root.rglob('*')):
+            # A ship cannot store a file whose type it does not know. The update would crash part way
+            # and leave the desk stuck, so refuse before anything is sent.
+            mark = path.suffix[1:]
+            known = mark in MARKS or any((root/'mar'/f'{m}.hoon').is_file() for m in (mark, mark.replace('-', '/')))
+            require(path.is_dir() or known, f'{path.relative_to(root)} needs mar/{mark}.hoon · nothing was sent')
         yield root
 
 
@@ -660,9 +891,9 @@ def push(project, desk, ships):
 
 
 def deploy(project, desk, ships, root):
-    print('Compiling', file=sys.stderr, flush=True)
+    stage('Compiling')
     digest = compile_snapshot(desk, ships[0], root)
-    print('Rehearsing', file=sys.stderr, flush=True)
+    stage('Rehearsing')
     for ship in ships[1:]:
         # Each ship has its own saved data, so each upgrade is rehearsed where it will happen.
         ship.create(desk + '-check')
@@ -670,14 +901,14 @@ def deploy(project, desk, ships, root):
         rehearse(ship, desk, root)
     outcomes = {s.name: 'not attempted' for s in ships}
     for ship in ships:
-        print('Updating', ship.name, file=sys.stderr, flush=True)
+        stage('Updating', ship.name)
         outcomes[ship.name] = 'unverified'
         project.record(project.progress, outcomes)
         ship.create(desk)
         pushed, changed = ship.commit(desk, root, digest)
         require(pushed == digest, 'Files changed during the push. Run ./lab push again.')
         ship.activate(desk)
-        print('Verifying', ship.name, file=sys.stderr, flush=True)
+        stage('Verifying', ship.name)
         require(ship.answers(desk, root), f'%{desk} is running on {ship.name}, but {ship.url}/apps/{desk} does not answer.')
         outcomes[ship.name] = 'verified'
         project.record(project.progress, outcomes)
@@ -685,7 +916,10 @@ def deploy(project, desk, ships, root):
 
 
 def status(project):
-    if project.pending.exists():
+    now = activity(project.name)
+    if now['busy']:
+        say('Working · another Lab command is using this project')
+    elif now['interrupted']:
         say('Interrupted · ./lab recover')
     if project.progress.exists():
         say('Last push:', json.dumps(json.loads(project.progress.read_text())))
@@ -693,6 +927,9 @@ def status(project):
     say(f'{project.name}  {project.folder}')
     if not state:
         return say('  No ships yet. Run: ./lab up')
+    if blocked(state):
+        say('  The last start or stop did not finish: ' + trouble(state.get('operation') or dict(request=dict(action='')))
+            + '. Stop any running ship, then: ./lab up --acknowledge')
     for member in state['members']:
         ship = Ship(project, member)
         say(f"  {ship.name}  {member['state']}  {ship.url if member['state'] == 'running' else ''}")
@@ -722,22 +959,54 @@ def pressure():
     return available < 8*1024**2 or shutil.disk_usage(lab_home()).free < 40*1024**3
 
 
+def activity(name):
+    """What Lab is doing with a project, from local files alone."""
+    base = records(name)
+    pending = (base/'pending.json').exists()
+    while True:
+        # A job writes its result before it lets go. Unfinished, free and unchanged means it died.
+        job, running = read_record(base/'job.json'), held(base/'job.lock')
+        if running or read_record(base/'job.json') == job:
+            break
+    busy = running or held(base/'lock')
+    # A marker belongs to whoever holds the lock. Look again in case they just finished.
+    interrupted = pending and not busy and (base/'pending.json').exists()
+    now = dict(id=job.get('id'), busy=busy, job=running, interrupted=interrupted)
+    if busy:
+        now['stage'] = job.get('stage', 'Working') if running and job.get('status') == 'working' else 'Working'
+    elif job.get('status') == 'working':
+        now['result'] = dict(ok=False, message='Interrupted · choose Recover' if interrupted
+                             else 'Stopped early · check status')
+    elif job.get('status') == 'done':
+        now['result'] = {k: job[k] for k in ('ok', 'message', 'power', 'partial', 'launched') if k in job}
+    if 'result' in now:
+        now['recent'] = 0 <= time.time() - job.get('at', 0) < 600
+    return now
+
+
 def summary(project):
+    """One observation of the pair, for display. Actions observe again for themselves."""
+    if project.pending.exists() and activity(project.name)['interrupted']:
+        return dict(message='Interrupted · choose Recover')
     state = project.refresh()
-    if project.pending.exists():
-        return dict(message='Interrupted · ./lab recover')
     states = {m['state'] for m in state['members']} if state else set()
-    if states <= {'stopped', 'exited'}:
-        return dict(power='up', message='Low memory or disk' if pressure() else 'Stopped' if state else 'Not started')
+    if states <= IDLE:
+        return dict(power='up', message='Low memory or disk' if pressure() else 'Not started' if not state else
+                    'Stopped · last attempt did not finish' if blocked(state) else 'Stopped')
+    if 'unknown' in states:
+        return dict(message='Cannot see the ships · check Omabit')
+    # Stop is the way out of anything half running. Push and Open would only fail.
     if states != {'running'}:
-        return dict(message='Partial · check Omabit')
+        return dict(power='stop', partial=True, message='Only one ship is running · stop, then start')
+    if blocked(state):
+        return dict(power='stop', partial=True, message='Last attempt did not finish · stop, then start')
     if project.progress.exists():
         result = json.loads(project.progress.read_text())
         if not all(result.get(s) == 'verified' for s in SHIPS):
             return dict(power='stop', message='Partial · ' + ' / '.join(s + ' ' + result[s] for s in SHIPS))
     try:
-        for ship in project.ships():
-            ship.origin()
+        for member in state['members']:
+            Ship(project, member).origin(state)
     except (Refused, OSError):
         return dict(power='stop', message='Running · identity unknown')
     return dict(power='stop', message='~zod ~nec reachable')
@@ -791,6 +1060,12 @@ def menu(action, name):
     folders = {p.name: p for p in projects() if NAME.fullmatch(p.name) and p.resolve() == lab_home().resolve()/p.name}
     if action == 'names':
         return dict(names=list(folders))
+    if action == 'ready':
+        Runner()
+        return dict(ready=True)
+    if action == 'peek':
+        now = {n: activity(n) for n in folders}
+        return dict(working={n: a['stage'] for n, a in now.items() if a['busy']}, name=name, **now.get(name, {}))
     require(name in folders, 'Project unavailable')
     folder = folders[name]
     if action == 'edit':
@@ -800,51 +1075,85 @@ def menu(action, name):
     project = Project(folder)
     if action == 'summary':
         return summary(project)
-    with project.lock():
+    with project.lock(recovery=action == 'recover'):
+        if action == 'recover':
+            result, why = project.recover()
+            try:
+                now = summary(project)
+            except (Refused, OSError):
+                now = {}
+            if result in ('succeeded', 'observed', 'uploaded'):
+                return now or dict(message=why)
+            return dict(now, message=why, ok=False)
         if action in ('up', 'stop'):
             if action == 'up':
                 require(not pressure(), 'Low memory or disk · review ./lab up')
-            project.power(action)
+            # Pressing Start is the acknowledgement; the menu has said the last attempt did not finish.
+            project.power(action, acknowledge=True)
         elif action == 'push':
             require(name in project.desks)
-            print('Checking', file=sys.stderr, flush=True)
+            stage('Checking')
             push(project, name, project.ships())
             return dict(message='Ready · ~zod ~nec', power='stop')
         elif action == 'open':
             ship = project.ships()[0]
             require(ship.answers(name), 'App readiness unknown')
             ship.origin()
-            # Never share a desktop session across reused loopback ports.
-            profile = tempfile.mkdtemp(prefix='browser-', dir=project.records)
-            return launch(['chromium', '--disable-gpu', '--no-first-run', '--incognito',
-                           '--user-data-dir='+profile, '--app='+ship.url+'/apps/'+name], folder)
+            # One private profile per project, not a fresh incognito one: the
+            # sign-in survives between opens. The origin check above still
+            # runs on every open, so a reused loopback port cannot show
+            # another ship's page in this profile.
+            profile = project.records/'browser'
+            profile.mkdir(mode=0o700, parents=True, exist_ok=True)
+            return launch(['chromium', '--disable-gpu', '--no-first-run',
+                           '--user-data-dir='+str(profile), '--app='+ship.url+'/apps/'+name], folder)
         else:
             raise Refused('Unsupported action')
     return summary(project)
 
 
-def menu_main(args):
+def attempt(action, name):
+    """Run a menu action. Every failure becomes one short line without raw Omabit output."""
     try:
         with contextlib.redirect_stdout(io.StringIO()):
-            data = menu(args.name, args.app)
+            return dict(dict(ok=True), **menu(action, name))
     except (Refused, OSError, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError) as exc:
         message = 'Unavailable'
-        if isinstance(exc, Refused) and args.name != 'summary':
-            message = str(exc).splitlines()[0][:90] or 'Check failed · see ./lab status'
+        if isinstance(exc, Unready) or isinstance(exc, Refused) and action != 'summary':
+            message = next((line.strip()[:90] for line in str(exc).splitlines() if line.strip()),
+                           'Check failed · see ./lab status')
         if isinstance(exc, Refused) and 'needs your permission first' in str(exc):
             message = str(exc).split()[0] + ' · Omabit setup'
         if isinstance(exc, Refused) and 'adopt' in str(exc):
             message = 'Review ./lab adopt'
-        if args.app and NAME.fullmatch(args.app):
-            record = Path(os.getenv('XDG_STATE_HOME') or HOME/'.local/state')/'urbit-lab'/args.app
-            if (record/'pending.json').exists():
-                message = 'Interrupted · ./lab recover'
-            elif args.name == 'push' and (record/'push.json').exists():
-                result = json.loads((record/'push.json').read_text())
-                if any(v != 'verified' for v in result.values()):
-                    message = 'Partial · ./lab status'
-        data = dict(message=message)
-    print(json.dumps(data))
+        if action == 'push' and name and NAME.fullmatch(name):
+            result = read_record(records(name)/'push.json')
+            if any(v == 'unverified' for v in result.values()) and not isinstance(exc, Unready):
+                message = 'Partial · ./lab status'
+        return dict(ok=False, message=message)
+
+
+def job(action, name, token):
+    """Finish a menu action whether or not the menu stays open, and leave the result for it."""
+    require(NAME.fullmatch(name or '') and name in [p.name for p in projects()], 'Project unavailable')
+    base = records(name)
+    base.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with open(base/'job.lock', 'a') as gate:
+        if not grab(gate):
+            return  # One at a time. A press during another job is dropped, never queued.
+        note = dict(id=token, action=action, status='working', stage=JOBS[action])
+        write_record(base/'job.json', note)
+        stage.job = base/'job.json', note
+        data = attempt(action, name)
+        stage.job = None
+        write_record(base/'job.json', {**note, **data, 'status': 'done', 'at': time.time()})
+
+
+def menu_main(args):
+    if args.name in JOBS and args.token:
+        job(args.name, args.app, args.token)
+    else:
+        print(json.dumps(attempt(args.name, args.app)))
     return 0
 
 
@@ -854,6 +1163,8 @@ def main():
     parser.add_argument('action', choices=['menu', 'agent-start', 'create', 'new', 'list', 'recover', 'adopt', 'up', 'stop', 'status', 'check', 'push'])
     parser.add_argument('name', nargs='?', help='app name')
     parser.add_argument('app', nargs='?')
+    parser.add_argument('token', nargs='?', help=argparse.SUPPRESS)
+    parser.add_argument('--acknowledge', action='store_true', help='with up: the last start or stop failed; carry on')
     args = parser.parse_args()
     os.umask(0o077)
     if args.action == 'menu':
@@ -862,6 +1173,7 @@ def main():
         if args.action == 'agent-start':
             return agent_start()
         if args.action == 'create':
+            Runner()
             folder = new(input('App name: ').strip())
             say(f'Created {folder}')
             if pressure():
@@ -884,13 +1196,14 @@ def main():
             return 0
         with project.lock(recovery=args.action == 'recover'):
             if args.action == 'recover':
-                project.recover()
-                return 0
+                result, why = project.recover()
+                say(why)
+                return 0 if result in ('succeeded', 'observed', 'uploaded') else 1
             if args.action == 'adopt':
                 project.adopt(args.name)
                 return 0
             if args.action in ('up', 'stop'):
-                project.power(args.action)
+                project.power(args.action, args.acknowledge)
                 return 0
             desks = [args.name] if args.name else project.desks
             require(set(desks) <= set(project.desks), f'No app named {args.name} in desks/.')

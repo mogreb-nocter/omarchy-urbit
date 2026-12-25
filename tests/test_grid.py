@@ -27,10 +27,11 @@ class Layout(unittest.TestCase):
         subprocess.run(['node', '-e', handlers + """
 const assert = require('node:assert/strict'), calls = []
 const root = {opened:true, loaded:true, ships:[], shipIndex:1, selectedIndex:0,
-  filterText:'tl', get ship(){return this.ships[this.shipIndex]}, rebuild, setShip,
+  filterText:'tl', get ship(){return this.ships[this.shipIndex]}, rebuild, setShip, labRefresh, labBuilt:'', labPress:null, labStage:'', get labBusy(){return this.labPress!==null||this.labStage!==''},
   get inLab(){return this.shipIndex===this.ships.length}, get labItems(){return labTools()}, dismiss(){}, launch}
 const pointerGate={reset(){}}, Qt={callLater(){}}, grid={positionViewAtBeginning(){}},
-  Quickshell={execDetached(args){calls.push(args.slice(-2))}}, strings={t(k,s){return s}}
+  Quickshell={execDetached(args){calls.push(args.slice(-2))}}, strings={t(k,s){return s}},
+  labStatus={running:false}, labPeek={running:false}, labJob={running:false}
 const tab = profile => ({profile, apps:[{title:'Tlon',desk:'groups'}]})
 root.ships=[tab('a'),tab('b')]
 load(JSON.stringify({ships:[tab('b'),tab('a')]}))
@@ -54,13 +55,13 @@ assert.deepEqual(calls,[['a','groups']])
         result = subprocess.run(['node', '-e', handlers + """
 const assert = require('node:assert/strict'), calls = []
 const root = {opened:true, loaded:true, ships:[], shipIndex:0, selectedIndex:0,
-  filterText:'', get ship(){return this.ships[this.shipIndex]}, rebuild, setShip,
+  filterText:'', get ship(){return this.ships[this.shipIndex]}, rebuild, setShip, labRefresh, labBuilt:'', labPress:null, labStage:'', get labBusy(){return this.labPress!==null||this.labStage!==''},
   styles:['native','illustrated','manual'],bitmaps:['groups'],
   get inLab(){return this.shipIndex===this.ships.length}, labNames:Array.from({length:30},(_,i)=>'hello'+i), bench:'', labPower:'', labHelper:'/safe path/lab.py', launcher:'/safe path/launch.py', get labItems(){return labTools()}, script:'/safe path/urbit_layer.py',
   dismiss(){}, launch, setFilter}
 const pointerGate={reset(){}}, Qt={callLater(){}}, grid={positionViewAtBeginning(){}},
   Quickshell={env(){return '/home/demo'},execDetached(args){calls.push(args)}}, strings={t(k,s){return s}}
-const labJob={running:false},GridView={Contain:1};grid.positionViewAtIndex=i=>grid.last=i
+const labStatus={running:false},labPeek={running:false},labJob={running:false},GridView={Contain:1};grid.positionViewAtIndex=i=>grid.last=i
 const preference={setText(s){calls.push(s)}}
 const tab=profile=>({profile,apps:[{title:'New pair',desk:'pair'}]})
 root.ships=[tab('a'),tab('b')]
@@ -69,16 +70,32 @@ assert.equal(root.inLab,true)
 assert.equal(root.apps.length,32)
 assert.deepEqual(labJob.command.slice(-2),['menu','names'])
 labJob.running=false
+labStatus.running=false;finishStatus({ready:true});assert.equal(root.labReady,true)
 select(26);assert.equal(grid.last,26)
 setFilter('hello2');select(3);launch(3)
 assert.equal(root.bench,'hello22')
-assert.deepEqual(labJob.command.slice(-2),['summary','hello22'])
-assert.deepEqual(root.apps.map(a=>a.desk),['agent','edit','push','open','power'])
+assert.equal(labJob.running,false,'background status blocked actions')
+labPeek.running=false;labSeen({name:'hello22',busy:false,interrupted:false})
+assert.deepEqual(labStatus.command.slice(-2),['summary','hello22'])
+const tools=()=>root.apps.map(a=>(a.off?'-':'')+a.desk).join(' ')
+assert.equal(tools(),'agent edit -push -open -power status')
 launch(0);assert.deepEqual(calls.pop().slice(-3),['menu','agent','hello22'])
 launch(1);assert.deepEqual(calls.pop().slice(-3),['menu','edit','hello22'])
-assert.equal(labJob.command.at(-2),'summary')
-labJob.running=false;launch(2)
-assert.deepEqual(labJob.command.slice(-2),['push','hello22'])
+for(const i of [2,3,4])launch(i)
+assert.deepEqual(calls,[],'an unavailable press was sent or queued')
+labStatus.running=false;finishStatus({message:'Running',power:'stop'});assert.deepEqual(calls,[])
+assert.equal(tools(),'agent edit push open power status')
+launch(4);assert.equal(tools(),'keep halt');assert.equal(root.apps[root.selectedIndex].desk,'keep')
+launch(1);assert.deepEqual(calls,[],'a double-click confirmed Stop');launch(0)
+labRequest('summary');launch(2)
+assert.deepEqual(calls.pop().slice(-4,-1),['menu','push','hello22'])
+assert.equal(tools(),'agent edit -push -open -power -status')
+labStatus.running=false;finishStatus({message:'old',power:'stop'});assert.notEqual(root.labMessage,'old')
+launch(3);assert.deepEqual(calls,[])
+labSeen({name:'hello22',id:'other',busy:false,interrupted:true})
+assert.match(root.labMessage,/Checking/,'another job was taken for this press')
+root.labPress.at=0;labSeen({name:'hello22',id:'other',busy:false,interrupted:true})
+assert.equal(tools(),'agent edit -push -open -power recover')
 labBack();assert.equal(root.filterText,'hello2');assert.equal(root.selectedIndex,3)
 setFilter('new a')
 load(JSON.stringify({ships:[tab('c')],fleet:true,desktop:false}))

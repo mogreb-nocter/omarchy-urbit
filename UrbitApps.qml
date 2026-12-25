@@ -41,7 +41,22 @@ Item {
   property var labNames: []
   property string bench: ""
   property string labPower: ""
+  property bool labPartial: false  // only Stop makes sense until both ships run
   property string labMessage: ""
+  // Ship actions run detached and report through private files, so closing the menu
+  // cannot stop them. These hold only what the menu currently shows of that.
+  property var labPress: null      // the press waiting for its job: {id, at}
+  property string labJobId: ""     // the job seen running
+  property string labStage: ""     // what is running; empty when nothing is
+  property string labNotice: ""    // why the last action failed
+  property bool labInterrupted: false
+  property bool labFresh: false    // ship status is needed once nothing is running
+  property bool labConfirm: false
+  property real labConfirmAt: 0
+  property bool labReady: false
+  property string labReason: ""
+  property string labBuilt: ""     // the tools last shown, to rebuild only on change
+  readonly property bool labBusy: labPress !== null || labStage !== ""
   property string savedFilter: ""
   property int savedIndex: 0
   readonly property var labItems: labTools()
@@ -112,6 +127,7 @@ Item {
 
   function open(payloadJson) {
     root.bench = ""
+    labReset()
     root.choosing = false
     root.filterText = ""
     root.selectedIndex = 0
@@ -162,34 +178,232 @@ Item {
     root.rebuild()
   }
 
+  // Only read-only probes may be coalesced. Presses that write are never queued.
+  function finishStatus(data) {
+    if (!root.inLab || root.labBusy || !labStatus.wanted) return
+    if (labStatus.again) {
+      Qt.callLater(() => {
+        if (labStatus.wanted && labStatus.again && root.inLab && !root.labBusy)
+          labRequest("summary")
+      })
+      return
+    }
+    if (labStatus.command[labStatus.command.length - 1] !== (root.bench || "ready")) return
+    labStatus.wanted = false
+    if (root.bench) {
+      root.labMessage = root.labNotice || data.message || "Status unavailable · try again"
+      root.labPower = data.power || ""
+      root.labPartial = data.partial === true
+    } else {
+      root.labReady = data.ready === true
+      root.labReason = root.labReady ? "" : data.message || "Omabit unavailable"
+      root.labMessage = root.labReason
+    }
+    root.labRefresh()
+  }
+
+  // Reads ship status for a project, or whether Omabit is ready when none is open.
   function labRequest(action) {
-    if (labJob.running) return
-    root.labMessage = action === "names" ? "Loading…" : "Busy · " + action
-    labJob.command = ["/usr/bin/python3", "-IB", root.labHelper, "menu", action].concat(root.bench ? [root.bench] : [])
-    labJob.running = true
+    const argv = ["/usr/bin/python3", "-IB", root.labHelper, "menu"]
+    if (action === "names") {
+      if (labJob.running) return
+      labJob.command = argv.concat("names")
+      labJob.running = true
+      return
+    }
+    const target = root.bench ? ["summary", root.bench] : ["ready"]
+    if (root.bench) root.labMessage = root.labNotice || "Checking ships…"
+    if (labStatus.running) {
+      if (!labStatus.wanted || labStatus.command[labStatus.command.length - 1] !== target[target.length - 1])
+        labStatus.again = true
+      labStatus.wanted = true
+      return
+    }
+    labStatus.again = false
+    labStatus.wanted = true
+    labStatus.command = ["/usr/bin/timeout", "-k", "2s", "15s"].concat(argv, target)
+    labStatus.running = true
+  }
+
+  // Local files only. Tells a running job from an interrupted one without asking Omabit.
+  function labWatch() {
+    if (!root.inLab || labPeek.running) return
+    labPeek.command = ["/usr/bin/python3", "-IB", root.labHelper, "menu", "peek"].concat(root.bench ? [root.bench] : [])
+    labPeek.running = true
+  }
+
+  function labSeen(data) {
+    if (!root.inLab) return
+    if (!root.bench) {
+      const names = Object.keys(data.working || {})
+      root.labMessage = names.length ? names.map(name => name + " · " + data.working[name]).join(", ") : root.labReason
+      return
+    }
+    if (data.name !== root.bench) {
+      Qt.callLater(labWatch)
+      return
+    }
+    if (data.busy) {
+      root.labStage = data.stage || "Working"
+      root.labJobId = data.job ? String(data.id || "") : ""
+      root.labInterrupted = false
+      root.labConfirm = false
+      root.labFresh = false
+      root.labNotice = ""
+      root.labMessage = root.labStage + "…"
+      labStatus.wanted = false
+      root.labRefresh()
+      return
+    }
+    const mine = root.labPress ? root.labPress.id : root.labJobId
+    if (root.labPress && data.id !== mine) {
+      // The helper has not started yet. Give up waiting eventually, but do not press again.
+      if (Date.now() - root.labPress.at < 10000) return
+      root.labNotice = "Did not start · try again"
+      root.labFresh = true
+    }
+    const ended = root.labBusy
+    const result = data.result || null
+    root.labPress = null
+    root.labStage = ""
+    root.labJobId = ""
+    root.labInterrupted = data.interrupted === true
+    if (ended && mine && data.id === mine && result) {
+      root.labNotice = result.ok ? "" : result.message || "Unavailable"
+      root.labPower = result.power || ""
+      root.labPartial = result.partial === true
+      root.labMessage = result.message || ""
+      root.labFresh = !result.power
+      if (result.launched) {
+        root.dismiss()
+        return
+      }
+    } else if (ended) {
+      root.labPower = ""
+      root.labFresh = true
+    } else if (root.labFresh && result && !result.ok && data.recent) {
+      root.labNotice = result.message || ""
+    }
+    if (root.labInterrupted) {
+      labStatus.wanted = false
+      root.labFresh = false
+      root.labPower = ""
+      root.labConfirm = false
+      root.labMessage = root.labNotice || "Interrupted · choose Recover"
+    } else if (root.labFresh) {
+      root.labFresh = false
+      labRequest("summary")
+    }
+    root.labRefresh()
+  }
+
+  function labStart(action) {
+    const id = Date.now() + "-" + Math.random().toString(36).slice(2)
+    labStatus.wanted = false
+    root.labFresh = false
+    root.labNotice = ""
+    root.labPress = {id: id, at: Date.now()}
+    root.labMessage = ({open:"Opening app…", push:"Checking project…", up:"Starting ships…",
+                        stop:"Stopping ships…", recover:"Reading receipt…"})[action]
+    Quickshell.execDetached(["/usr/bin/python3", "-IB", root.labHelper, "menu", action, root.bench, id])
+  }
+
+  function labReset() {
+    labStatus.wanted = false
+    root.labPress = null
+    root.labJobId = ""
+    root.labStage = ""
+    root.labNotice = ""
+    root.labPower = ""
+    root.labMessage = ""
+    root.labInterrupted = false
+    root.labConfirm = false
+    root.labFresh = root.bench !== ""
+  }
+
+  // Keep the same tool selected. If it is gone or now means something else, disarm Enter.
+  function labRefresh() {
+    if (JSON.stringify(root.labItems) === root.labBuilt) return
+    const before = root.apps[root.selectedIndex]
+    root.rebuild()
+    if (!before) return
+    const index = root.apps.findIndex(app => app.desk === before.desk && app.title === before.title)
+    if (index < 0) root.headerFocus = true
+    else root.selectedIndex = index
+    grid.positionViewAtIndex(root.selectedIndex, GridView.Contain)
+  }
+
+  function labFocus(desk) {
+    root.setFilter("")
+    root.selectedIndex = Math.max(0, root.apps.findIndex(app => app.desk === desk))
+    grid.positionViewAtIndex(root.selectedIndex, GridView.Contain)
+  }
+
+  function labUse(tool) {
+    if (tool.off) {
+      // Say why, and forget the press.
+      if (root.bench && !root.labBusy && !root.labInterrupted && root.labPower === "up")
+        root.labMessage = "Start the ships first"
+      else if (!root.bench) {
+        root.labMessage = labStatus.wanted ? "Checking Omabit…" : root.labReason
+        if (!labStatus.wanted) labRequest("ready")
+      }
+    } else if (tool.desk === "keep") {
+      root.labConfirm = false
+      labFocus("power")
+    } else if (tool.desk === "halt") {
+      // The second half of a double-click must not confirm.
+      if (Date.now() - root.labConfirmAt < 600) return
+      root.labConfirm = false
+      labStart("stop")
+      labFocus("power")
+    } else if (tool.desk === "power" && root.labPower === "stop") {
+      root.labConfirm = true
+      root.labConfirmAt = Date.now()
+      labFocus("keep")
+    } else if (tool.desk === "status") {
+      root.labNotice = ""
+      labRequest("summary")
+      labFocus("status")
+    } else {
+      labStart(tool.desk === "power" ? "up" : tool.desk)
+      labFocus(tool.desk)
+    }
   }
 
   function labBack() {
     root.bench = ""
-    root.labMessage = ""
+    labReset()
+    root.labMessage = root.labReason
     root.filterText = root.savedFilter
     root.selectedIndex = root.savedIndex
     root.rebuild()
     select(0)
+    if (!root.labReady) labRequest("ready")
+    labWatch()
   }
 
   function labTools() {
+    if (root.bench && root.labConfirm) return [
+      {desk:"keep", title:"Keep running"}, {desk:"halt", title:"Stop both ships"}
+    ]
+    const idle = !root.labBusy && !root.labInterrupted
     if (root.bench) return [
       {desk:"agent", title:"Agent"}, {desk:"edit", title:"Edit"},
-      {desk:"push", title:"Push"}, {desk:"open", title:"Open"},
-      {desk:"power", title:root.labPower === "stop" ? "Stop ships" : root.labPower === "up" ? "Start ships" : "Check status"}
+      {desk:"push", title:"Push", off:!idle || root.labPower !== "stop" || root.labPartial},
+      {desk:"open", title:"Open", off:!idle || root.labPower !== "stop" || root.labPartial},
+      {desk:"power", title:root.labPower === "up" ? "Start ships" : "Stop ships", off:!idle || !root.labPower},
+      root.labInterrupted ? {desk:"recover", title:"Recover", off:root.labBusy}
+                          : {desk:"status", title:"Check status", off:root.labBusy}
     ]
     return (root.labNames || []).map(name => ({desk:"app", title:name})).concat([
-      {desk:"new", title:"New app"}, {desk:"omabit", title:"Omabit setup"}
+      {desk:"new", title:"New app", off:!root.labReady}, {desk:"omabit", title:"Omabit setup"}
     ])
   }
 
   function bitmap(desk) {
+    const shared = ({keep:"lab-open", halt:"lab-power", status:"doctor", recover:"sync"})[desk]
+    if (root.inLab && shared) return shared
     if (root.inLab && root.labItems.some(tool => tool.desk === desk)) return "lab-" + desk
     return root.bitmaps.includes(desk) ? desk : "other"
   }
@@ -204,6 +418,7 @@ Item {
       list = Array.isArray(root.ship.apps) ? root.ship.apps : []
     } else if (root.inLab) {
       list = root.labItems
+      root.labBuilt = JSON.stringify(list)
     } else if (root.choosing) {
       list = [
         {desk:"native", title:"Native"},
@@ -236,7 +451,13 @@ Item {
     var count = root.ships.length + 2
     root.shipIndex = (index + count) % count
     root.bench = ""
-    if (root.inLab) labRequest("names")
+    labReset()
+    if (root.inLab) {
+      root.labMessage = root.labReason
+      labRequest("names")
+      labRequest("ready")
+      labWatch()
+    }
     root.choosing = false
     root.filterText = ""
     root.selectedIndex = 0
@@ -262,7 +483,12 @@ Item {
     var app = root.apps[index]
     if (!app) return
     if (root.inLab) {
-      if (!root.labItems.some(t => t.desk === app.desk && t.title === app.title)) return
+      const tool = root.labItems.find(t => t.desk === app.desk && t.title === app.title)
+      if (!tool) return
+      if (tool.off) {
+        labUse(tool)
+        return
+      }
       if (app.desk === "omabit") {
         root.dismiss()
         Quickshell.execDetached(["omarchy-shell", "thelifeandtimes.omabit.monitor", "setup"])
@@ -271,20 +497,19 @@ Item {
         Quickshell.execDetached(["omarchy-launch-terminal", "--dir=" + Quickshell.env("HOME"),
                                 "--", "/usr/bin/python3", "-IB", root.labHelper, "create"])
       } else if (app.desk === "app") {
-        if (labJob.running) return
         root.savedFilter = root.filterText
         root.savedIndex = index
         root.bench = app.title
-        root.labPower = ""
+        labReset()
+        root.labMessage = "Checking ships…"
         setFilter("")
-        labRequest("summary")
+        labWatch()
       } else if (root.bench && (app.desk === "agent" || app.desk === "edit")) {
         const argv = ["/usr/bin/python3", "-IB", root.labHelper, "menu", app.desk, root.bench]
         root.dismiss()
         Quickshell.execDetached(argv)
-      } else if (root.bench && !labJob.running) {
-        setFilter("")
-        labRequest(app.desk === "power" ? root.labPower || "summary" : app.desk)
+      } else if (root.bench) {
+        labUse(tool)
       }
       return
     }
@@ -317,36 +542,46 @@ Item {
   }
 
   Process {
-    id: labJob
-    stderr: SplitParser {
-      onRead: data => {
-        const stage = String(data).trim()
-        if (root.inLab && root.bench === labJob.command[5] && labJob.command[4] === "push"
-            && ["Checking", "Compiling", "Rehearsing", "Updating ~zod", "Updating ~nec", "Verifying ~zod", "Verifying ~nec"].includes(stage))
-          root.labMessage = stage
-      }
-    }
+    id: labStatus
+    property bool wanted: false
+    property bool again: false
     stdout: StdioCollector {
       onStreamFinished: {
-        if (!root.inLab) return
-        const args = labJob.command
-        if ((args[5] || "") !== root.bench) {
-          Qt.callLater(() => { if (root.inLab && !root.bench) labRequest("names") })
-          return
-        }
         let data = {}
         try { data = JSON.parse(text) } catch (e) {}
-        if (args[4] === "names") {
-          const names = Array.isArray(data.names) ? data.names : []
-          if (root.labNames.length && JSON.stringify(names) !== JSON.stringify(root.labNames)) root.headerFocus = true
-          root.labNames = names
-          root.labMessage = data.names ? "" : "Unavailable"
-        } else {
-          root.labMessage = data.message || "Unavailable"
-          root.labPower = data.power || ""
-          if (data.launched) root.dismiss()
-        }
-        root.rebuild()
+        root.finishStatus(data || {})
+      }
+    }
+  }
+
+  Process {
+    id: labPeek
+    stdout: StdioCollector {
+      onStreamFinished: {
+        let data = null
+        try { data = JSON.parse(text) } catch (e) {}
+        if (data) root.labSeen(data)
+      }
+    }
+  }
+
+  Timer {
+    interval: 1000
+    repeat: true
+    running: root.opened && root.inLab
+    onTriggered: labWatch()
+  }
+
+  Process {
+    id: labJob
+    stdout: StdioCollector {
+      onStreamFinished: {
+        let data = {}
+        try { data = JSON.parse(text) } catch (e) {}
+        const names = Array.isArray(data.names) ? data.names : []
+        if (root.inLab && !root.bench && root.labNames.length && JSON.stringify(names) !== JSON.stringify(root.labNames)) root.headerFocus = true
+        root.labNames = names
+        if (root.inLab && !root.bench) root.rebuild()
       }
     }
   }
@@ -408,6 +643,7 @@ Item {
         Keys.onPressed: function(event) {
           if (event.key === Qt.Key_Escape) {
             if (root.filterText) root.setFilter("")
+            else if (root.inLab && root.labConfirm) labUse({desk:"keep"})
             else if (root.inLab && root.bench) labBack()
             else if (root.choosing) root.appearance(false)
             else root.dismiss()
@@ -608,6 +844,7 @@ Item {
               Impl.IconImage {
                 id: icon
                 visible: !root.choosing
+                opacity: cell.modelData.off ? 0.4 : 1
                 x: cell.horizontal ? Style.space(14) : Math.floor((cell.width-width)/2)
                 y: cell.horizontal ? Math.floor((cell.height-height)/2) : Math.floor((cell.height-height-Style.space(26))/2)
                 width: root.iconSize; height: width
@@ -621,6 +858,7 @@ Item {
                 width: cell.width-x-4
                 height: cell.height-y
                 textFormat: Text.PlainText
+                opacity: cell.modelData.off ? 0.4 : 1
                 text: String(cell.modelData.title || cell.modelData.desk) + (root.choosing && root.layout === cell.modelData.desk ? "   ✓" : "")
                 color: cell.tint
                 font.family: Style.font.menuFamily

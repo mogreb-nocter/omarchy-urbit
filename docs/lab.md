@@ -5,13 +5,31 @@ Lab requires a local Omabit runner with `project-workspace-desks-v1` (Framework 
 **Super+U → Lab** lists folders in `~/Work/Urbit` (or `URBIT_LAB`). Type to filter and select a project. Esc clears the query or returns to the previous selection. New app creates a private Git folder and asks before starting ships. CLI: `python3 -IB /path/to/lab.py new reading`, then `cd ~/Work/Urbit/reading`. The generated `./lab` uses the installed plugin unless `URBIT_LAB_TOOL` points at the candidate’s absolute `lab.py`.
 
 - **Agent / Edit** are available while ship status loads. Edit opens the Omarchy editor. Agent reads `omarchy-default-agent` each time and opens that tool in the project. A one-time notification explains the choice. No Lab prompt, auto-approval flags or fallback to Hermes. Local uses Omarchy’s local Pi route; otherwise Lab selects the CLI, not Omarchy’s account overrides. Check the tool’s active account, model and privacy settings before opening private work. Neither button boots ships.
-- **Start / Stop ships** runs `./lab up` or `./lab stop` for the pair. The menu warns below 8 GiB available memory or 40 GiB free disk. No automatic shutdown. Stops retain state.
+- **Start / Stop ships** runs `./lab up` or `./lab stop` for the pair. Stop asks first; Enter alone keeps the ships running. The menu warns below 8 GiB available memory or 40 GiB free disk. No automatic shutdown. Stops retain state. Shutting the computer down stops the ships too; Start works as usual afterwards, and first asks Omabit to settle the old containers. If only one ship is running, or the last start or stop did not finish, the menu says so and offers Stop, then Start. Pressing Start then acknowledges the failure to Omabit, which checks both ships and deletes no ship data. On the command line that is `./lab up --acknowledge`.
 - **Omabit setup** opens permissions. Only the owner grants Create new desks and Commit to Clay on both members. Leave Publish blocked.
 - **Push** writes to disposable check desks, then commits and activates the app on ~zod followed by ~nec. It is not atomic. `./lab check` alone also writes: it creates/updates the ~zod check desk and compiles Hoon. For agents using dbug the check rehearses `+on-load`; this does not exercise emitted effects. Both members use the same frozen source on push. Edits during a push wait for the next push.
-- **Open** verifies the current ~zod loopback identity and compares authenticated app bytes with `app/NAME/index.html`. It opens an isolated GPU-disabled Chromium window; browser sign-in is separate and may be required. No copied cookie or automatic sign-in. This starter contract is not proof of application behavior.
+- **Open** verifies the current ~zod loopback identity and compares authenticated app bytes with `app/NAME/index.html`. It opens a GPU-disabled Chromium window with one private profile per project, so a sign-in lasts between opens; browser sign-in is separate and may be required. No copied cookie or automatic sign-in. This starter contract is not proof of application behavior.
 
 `./lab status` distinguishes container state, verified identity and page readiness. A previously created project must be explicitly linked: run `./lab adopt`, verify the displayed folder, runner, workspace, generation and members, then type the command it prints only if correct. Copies cannot inherit the binding. New projects ignore `omabit.manifest` in Git but this does not erase existing history.
 
+Start, Stop, Push and Open keep going if the menu closes. Reopen the project to see the stage or the result. While ships are being checked or work is running, dimmed actions are unavailable and a press on them is forgotten, not saved for later.
+
+If Omabit is missing or too old, the Lab tab says so and New app stays unavailable. Agent and Edit still open existing projects.
+
 ## Interrupted operations
 
-Do not resubmit. Run `./lab status`, then `./lab recover` to read the saved operation ID. A missing or uncertain result remains blocked; inspect the original operation in Omabit. A resolved receipt is not permission to repeat an update. Compare both members before deciding on a new push. Never change a runner database to clear an uncertain operation. Receipts, binding, per-ship push progress and browser profiles are under `$XDG_STATE_HOME/urbit-lab/NAME` (default `~/.local/state/urbit-lab/NAME`). No automatic cleanup of historical receipts or browser profiles.
+Do not resubmit. Choose **Recover** in the menu, or run `./lab recover`. It reads Omabit's record of the original request and never sends it again. **Working** means a Lab command still holds the project; wait for it. A resolved receipt is not permission to repeat an update. Compare both members before deciding on a new push. Never change a runner database to clear an uncertain operation. Receipts, binding, per-ship push progress and browser profiles are under `$XDG_STATE_HOME/urbit-lab/NAME` (default `~/.local/state/urbit-lab/NAME`). No automatic cleanup of historical receipts or browser profiles.
+
+### If Recover stays blocked
+
+Omabit has no record of the request, but Lab cannot rule out that it will still arrive. Lab clears the request by itself only when it was never sent, Omabit refused it, the project has since moved to a newer revision, or the computer has restarted since. Otherwise wait a minute and choose Recover again. If it stays blocked, restart the computer when convenient and choose Recover once more. Stopped ships are not proof that a Stop finished. Do not delete `pending.json`. A request saved by an older Lab lacks this evidence and may stay blocked; ask before going further.
+
+## When a desk is stuck
+
+Omabit sent a change to a ship and cannot tell whether it landed. The usual cause is an update that compiled but crashed while loading. Omabit then refuses every later change to that desk, and Lab stays blocked.
+
+1. Do not push again, restart the ships to clear it, or edit Omabit's database.
+2. Run `./lab status` and note what each ship reports. The other ship may already have the new version, or still have the old one.
+3. Choose Recover once more. Omabit may have settled the operation since. If it is still unknown, Lab changes nothing.
+4. Inspect the original operation in Omabit. Its number is in `pending.json`, under the folder named above. That file has no login codes; `omabit.manifest` does, so never share that one.
+5. Your source files are safe. If these ships hold nothing you need, starting a new Lab project and copying `desks/` into it is the way forward. Lab has no command to force a stuck desk.

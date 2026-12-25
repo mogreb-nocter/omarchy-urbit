@@ -240,6 +240,16 @@ class Lab(unittest.TestCase):
         self.assertEqual(self.omabit.stages, {})
         self.assertFalse(list(lab.Project(self.folder).records.glob('stage-*')))
 
+    def test_unknown_file_type_is_refused_before_anything_is_sent(self):
+        desk = self.folder/'desks/hello'
+        (desk/'desk.docket-0').write_text('~')
+        with self.assertRaisesRegex(lab.Refused, 'desk.docket-0 needs mar/docket-0.hoon'):
+            self.push()
+        self.assertEqual((self.omabit.writes, self.omabit.uploads), (type(self.omabit.writes)(), type(self.omabit.uploads)()))
+        (desk/'mar/docket-0.hoon').write_text('::')
+        self.push()
+        self.assertTrue(self.live())
+
     def test_compile_error_shows_the_place_and_never_reaches_the_app(self):
         self.results = [('/app/hello/hoon', 'failed')]
         with self.assertRaisesRegex(lab.Refused, 'does not compile'):
