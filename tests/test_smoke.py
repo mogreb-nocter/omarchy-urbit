@@ -396,5 +396,50 @@ class ChannelTests(unittest.TestCase):
         self.assertTrue(server.deleted)
 
 
+class JournalTests(SmokeBase):
+    def journal(self, run_id='run123'):
+        evidence = dict(pair=list(lab.SHIPS), source_hash='a' * 64)
+        return lab.SmokeJournal(self.project(), run_id, evidence,
+                                dict(local='smoke-run123-L', remote='smoke-run123-R',
+                                     accept='smoke-run123-A', decline='smoke-run123-B'))
+
+    def test_journal_written_atomically_with_no_secrets(self):
+        journal = self.journal()
+        data = json.loads(journal.path.read_text())
+        self.assertEqual(data['status'], 'running')
+        self.assertEqual(data['desk'], 'hello')
+        text = journal.path.read_text()
+        self.assertNotIn('login', text.lower())
+        self.assertNotIn('cookie', text.lower())
+
+    def test_step_intent_before_outcome(self):
+        journal = self.journal()
+        journal.intent('delivery-a', request_id=7)
+        self.assertEqual(json.loads(journal.path.read_text())['steps']['delivery-a']['status'], 'submitted')
+        journal.outcome('delivery-a', 'passed', request_id=7)
+        self.assertEqual(json.loads(journal.path.read_text())['steps']['delivery-a']['status'], 'passed')
+
+    def test_unfinished_blocks_new_run_and_inspect_explains(self):
+        journal = self.journal()
+        journal.intent('delivery-a', request_id=7)
+        with self.assertRaisesRegex(lab.Refused, 'Unfinished smoke run'):
+            lab.require_no_unfinished(self.project())
+        (info,) = lab.inspect_smoke(self.project())
+        self.assertEqual((info['run_id'], info['status'], info['last_step']), ('run123', 'running', 'delivery-a'))
+        self.assertIn('--cleanup run123', info['next'])
+
+    def test_finished_journal_does_not_block(self):
+        journal = self.journal()
+        journal.finish('pass', cleanup='cleaned')
+        self.assertEqual(lab.unfinished_smoke_journals(self.project()), [])
+        lab.require_no_unfinished(self.project())
+
+    def test_corrupt_journal_blocks(self):
+        self.journal()
+        (self.project().records/'smoke-bad.json').write_text('{nope')
+        with self.assertRaisesRegex(lab.Refused, 'Unfinished smoke run'):
+            lab.require_no_unfinished(self.project())
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -1172,6 +1172,76 @@ class Channel:
 _MISSING = object()
 
 
+SMOKE_OPEN = ('running', 'failed', 'uncertain')
+
+
+def smoke_journal_path(project, run_id):
+    return project.records / f'smoke-{run_id}.json'
+
+
+class SmokeJournal:
+    """Private, atomic record of one smoke run. Intent is written before each
+    dispatch; outcomes follow. No codes, cookies, raw facts or user text."""
+
+    def __init__(self, project, run_id, evidence, markers):
+        self.path = smoke_journal_path(project, run_id)
+        self.data = dict(schema_version=1, run_id=run_id, project=project.name, desk='hello',
+                         pair=evidence['pair'], source_hash=evidence['source_hash'],
+                         markers=markers, status='running', steps={}, cleanup='not-started',
+                         started=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()))
+        self.save()
+
+    def save(self):
+        write_record(self.path, self.data)
+
+    def intent(self, step, **info):
+        self.data['steps'][step] = dict(status='submitted', **info)
+        self.save()
+
+    def outcome(self, step, status, **info):
+        current = self.data['steps'].get(step, {})
+        self.data['steps'][step] = dict(current, status=status, **info)
+        self.save()
+
+    def finish(self, status, cleanup='not-started'):
+        self.data['status'] = status
+        self.data['cleanup'] = cleanup
+        self.save()
+
+
+def unfinished_smoke_journals(project):
+    found = []
+    for path in sorted(project.records.glob('smoke-*.json')):
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            found.append(dict(run_id=path.stem[6:], status='unreadable', steps={}, cleanup='unknown'))
+            continue
+        if data.get('status') in SMOKE_OPEN:
+            found.append(data)
+    return found
+
+
+def require_no_unfinished(project):
+    open_ = unfinished_smoke_journals(project)
+    if open_:
+        raise Refused(f'Unfinished smoke run {open_[0]["run_id"]} ({open_[0].get("status")}). '
+                      'Inspect with ./lab smoke --inspect.')
+
+
+def inspect_smoke(project):
+    """Read-only view of unfinished runs for a fresh agent."""
+    out = []
+    for data in unfinished_smoke_journals(project):
+        steps = data.get('steps') or {}
+        last = next(reversed(steps), None) if steps else None
+        out.append(dict(run_id=data['run_id'], status=data['status'], last_step=last,
+                        last_step_status=(steps.get(last) or {}).get('status'),
+                        cleanup=data.get('cleanup'),
+                        next=f'Run ./lab smoke --cleanup {data["run_id"]} only with explicit approval; re-observe first.'))
+    return out
+
+
 def status(project):
     now = activity(project.name)
     if now['busy']:
