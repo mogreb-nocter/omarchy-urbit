@@ -532,8 +532,8 @@ class FakeHelloAgent:
 class FakeHelloChannel:
     """Channel-shaped fake bound to one agent; pokes route by target ship."""
 
-    def __init__(self, world, agent):
-        self.world, self.agent = world, agent
+    def __init__(self, world, agent, remote_refused=False):
+        self.world, self.agent, self.remote_refused = world, agent, remote_refused
         self._next_id, self._subs, self._responses = 0, {}, {}
         agent.channels.append(self)
 
@@ -548,6 +548,8 @@ class FakeHelloChannel:
         return rid
 
     def poke(self, payload, ship=None):
+        if self.remote_refused and ship and ship != self.agent.name[1:]:
+            raise lab.TransportLost(f'Channel write refused by {self.agent.name}.')
         self._next_id += 1
         rid = self._next_id
         target = self.world.agents[ship or self.agent.name[1:]]
@@ -595,14 +597,16 @@ class FakeHelloChannel:
 
 
 class FakeHelloWorld:
-    def __init__(self, **agent_kw):
+    def __init__(self, remote_refused=False, **agent_kw):
+        self.remote_refused = remote_refused
         self.agents = {'zod': FakeHelloAgent('~zod', **agent_kw),
                        'nec': FakeHelloAgent('~nec', **agent_kw)}
         for agent in self.agents.values():
             agent.world = self
 
     def channel_for(self, ship_name):
-        return FakeHelloChannel(self, self.agents[ship_name[1:]])
+        return FakeHelloChannel(self, self.agents[ship_name[1:]],
+                                remote_refused=self.remote_refused)
 
 
 class HelloScenarioTests(SmokeBase):
@@ -646,6 +650,12 @@ class HelloScenarioTests(SmokeBase):
         result = self.run_smoke(FakeHelloWorld(accept_remote=True))
         self.assertEqual(result['status'], 'failed')
         self.assertEqual(result['first_failure']['step'], 'remote-restriction')
+
+    def test_remote_poke_transport_refusal_records_unverified(self):
+        result = self.run_smoke(FakeHelloWorld(remote_refused=True))
+        self.assertEqual(result['status'], 'pass', result)
+        self.assertTrue(any('Remote %add rejection is unverified' in note
+                            for note in result['unverified']))
 
     def test_result_is_json_serializable_and_statuses_agree(self):
         result = self.run_smoke(FakeHelloWorld())

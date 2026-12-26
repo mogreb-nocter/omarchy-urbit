@@ -1385,7 +1385,19 @@ class HelloSmoke:
     def _remote_restriction(self):
         self._current = 'remote-restriction'
         self.journal.intent('remote-restriction')
-        rid = self.nec.poke({'add': self.markers['remote']}, ship='zod')
+        try:
+            rid = self.nec.poke({'add': self.markers['remote']}, ship='zod')
+        except TransportLost:
+            # Eyre channels are single-ship: a cross-ship poke PUT is refused
+            # (HTTP 500) before the agent ever sees it, so the guard itself
+            # cannot be exercised through this transport. Prove only that the
+            # marker was not applied, and record the guard as unverified.
+            fresh = self.zod.subscribe('/entries')
+            self.zod.wait_watch(fresh)
+            self.zod.wait_diff(fresh, lambda latest: latest == self.baselines['entries'])
+            self.unverified.append('Remote %add rejection is unverified: Eyre channels '
+                                   'are single-ship, so a cross-ship poke never reaches the agent.')
+            return
         self.journal.intent(self._current, request_id=rid)
         try:
             event = self.nec.wait_response(rid)

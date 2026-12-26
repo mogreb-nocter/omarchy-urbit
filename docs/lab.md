@@ -25,11 +25,13 @@ automatic after `./lab push` and needs its own approval each time.
 
 What it does (Hello pilot): snapshots `/entries`, `/inbox` and `/sends`; proves a
 local add/delete on `~zod`; sends from `~nec` and requires a `pending` → `ok`
-send record plus the entry in `~zod`'s Inbox; requires a remotely targeted add
-to be rejected; then Accept, a second delivery, Decline, and cleanup. Markers
-are `smoke-<run>-L/R/A/B`. On success, entries and Inbox return to baseline and
-`~nec` keeps two `ok` send records — that residue is expected. The page is not
-tested; preview separately.
+send record plus the entry in `~zod`'s Inbox; attempts a remotely targeted add
+and requires the marker not to be applied; then Accept, a second delivery,
+Decline, and cleanup. Eyre channels are single-ship, so the cross-ship poke is
+refused before the agent sees it: the guard itself is recorded as unverified.
+Markers are `smoke-<run>-L/R/A/B`. On success, entries and Inbox return to
+baseline and `~nec` keeps two `ok` send records — that residue is expected. The
+page is not tested; preview separately.
 
 Preflight refuses when push evidence is missing or stale for the current
 source, a ship is down, or a previous smoke journal is unfinished. Runs write a
