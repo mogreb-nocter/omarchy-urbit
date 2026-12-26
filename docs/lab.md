@@ -17,6 +17,37 @@ Start, Stop, Push and Preview keep going if the menu closes. Reopen the project 
 
 If Omabit is missing or too old, the Lab tab says so and New app stays unavailable. Agent, Edit and Review still open existing projects.
 
+## Smoke test
+
+`./lab smoke` is a runtime check on both ships, not a compile check. It is
+**Hello-only** for now: other projects are refused at preflight. It is never
+automatic after `./lab push` and needs its own approval each time.
+
+What it does (Hello pilot): snapshots `/entries`, `/inbox` and `/sends`; proves a
+local add/delete on `~zod`; sends from `~nec` and requires a `pending` → `ok`
+send record plus the entry in `~zod`'s Inbox; requires a remotely targeted add
+to be rejected; then Accept, a second delivery, Decline, and cleanup. Markers
+are `smoke-<run>-L/R/A/B`. On success, entries and Inbox return to baseline and
+`~nec` keeps two `ok` send records — that residue is expected. The page is not
+tested; preview separately.
+
+Preflight refuses when push evidence is missing or stale for the current
+source, a ship is down, or a previous smoke journal is unfinished. Runs write a
+private atomic journal under `$XDG_STATE_HOME/urbit-lab/NAME/smoke/` with an
+intent recorded before each dispatch. Results: `pass` (exit 0), `failed`
+(first failing step), `inconclusive` (missing evidence — do not retry blindly),
+`uncertain` (transport), `refused` (preflight). `--json` prints one result
+object.
+
+- `./lab smoke --inspect` — read-only list of unfinished runs.
+- `./lab smoke --cleanup <run-id>` — explicit, owner-approved cleanup of one
+  interrupted run: re-observes live state and touches only that run's exact
+  markers.
+
+To add a scenario for another app: review the app's contracts first, reuse the
+channel client and journal, and never copy Lab's authentication code. A
+scenario for an unsupported project must refuse, not improvise.
+
 ## Interrupted operations
 
 Do not resubmit. Choose **Recover** in the menu, or run `./lab recover`. It reads Omabit's record of the original request and never sends it again. **Working** means a Lab command still holds the project; wait for it. A resolved receipt is not permission to repeat an update. Compare both members before deciding on a new push. Never change a runner database to clear an uncertain operation. Receipts, binding, per-ship push progress and browser profiles are under `$XDG_STATE_HOME/urbit-lab/NAME` (default `~/.local/state/urbit-lab/NAME`). No automatic cleanup of historical receipts or browser profiles.
