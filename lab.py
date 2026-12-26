@@ -1098,7 +1098,7 @@ class Channel:
         with self._lock:
             self._events.append(data)
             del self._events[:-200]
-            if data.get('response') in ('poke', 'watch') and 'id' in data:
+            if data.get('response') in ('poke', 'subscribe', 'watch') and 'id' in data:
                 self._responses[data['id']] = data
             if data.get('response') == 'diff' and data.get('id') in self._subs:
                 sub = self._subs[data['id']]
@@ -1107,7 +1107,8 @@ class Channel:
                 del sub['history'][:-self.history_cap]
         if event_id is not None:
             try:
-                self._put([{'id': self._id(), 'action': 'ack', 'event-id': event_id}])
+                self._put([{'id': self._id(), 'action': 'ack',
+                            'event-id': int(event_id) if event_id.isdigit() else event_id}])
             except TransportLost:
                 self._dead = 'ack'
 

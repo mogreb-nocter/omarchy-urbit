@@ -284,7 +284,7 @@ class FakeServer:
         for message in body:
             self._event_id += 1
             if message.get('action') == 'subscribe':
-                self.queue.put(f'id: {self._event_id}\ndata: {json.dumps({"id": message["id"], "response": "watch", "ok": "ok"})}\n\n')
+                self.queue.put(f'id: {self._event_id}\ndata: {json.dumps({"id": message["id"], "response": "subscribe", "ok": "ok"})}\n\n')
                 self.queue.put(f'id: {self._event_id + 1}\ndata: {json.dumps({"id": message["id"], "response": "diff", "json": self.diffs.get(message["path"], [])})}\n\n')
                 self._event_id += 1
             elif message.get('action') == 'poke':
@@ -346,7 +346,7 @@ class ChannelTests(unittest.TestCase):
                 break
             time.sleep(0.02)
         self.assertEqual(len(acks), 2)
-        self.assertTrue(all(m.get('event-id') for m in acks))
+        self.assertTrue(all(isinstance(m.get('event-id'), int) for m in acks))
 
     def test_poke_response_and_rejection(self):
         channel, _ = self.make(poke_results=['ok', 'err'])
