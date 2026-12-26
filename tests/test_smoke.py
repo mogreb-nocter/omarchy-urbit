@@ -510,7 +510,7 @@ class FakeHelloAgent:
             else:
                 world = self.world
                 dest = world.agents[target[1:]]
-                dest.inbox = [[self.name, text]] + [e for e in dest.inbox if e != [self.name, text]]
+                dest.inbox = [[self.name[1:], text]] + [e for e in dest.inbox if e != [self.name[1:], text]]
                 dest.emit('/inbox')
                 self.sends[0][2] = 'ok'
             self.emit('/sends')
