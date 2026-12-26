@@ -1095,7 +1095,8 @@ class Channel:
                 finally:
                     self._reply = None
         except Exception:
-            self._dead = 'stream'
+            if not self._stop.is_set():
+                self._dead = 'stream'
         finally:
             self._thread = None
 
