@@ -1042,6 +1042,7 @@ class Channel:
         self._next_id, self._subs, self._responses, self._events = 0, {}, {}, []
         self._lock, self._io_lock = threading.Lock(), threading.Lock()
         self._stop, self._thread, self._dead, self._closed = threading.Event(), None, None, False
+        self._reply = None
 
     def _id(self):
         with self._lock:
@@ -1082,13 +1083,17 @@ class Channel:
             else:
                 return
             with reply:
-                parser = SSEParser()
-                while not self._stop.is_set():
-                    line = reply.readline()
-                    if not line:
-                        break
-                    for event_id, data in parser.feed(line.decode('utf-8', 'replace')):
-                        self._handle(event_id, data)
+                self._reply = reply
+                try:
+                    parser = SSEParser()
+                    while not self._stop.is_set():
+                        line = reply.readline()
+                        if not line:
+                            break
+                        for event_id, data in parser.feed(line.decode('utf-8', 'replace')):
+                            self._handle(event_id, data)
+                finally:
+                    self._reply = None
         except Exception:
             self._dead = 'stream'
         finally:
@@ -1177,6 +1182,11 @@ class Channel:
             self._teardown_ok = False
             return False
         if self._thread:
+            if self._reply is not None:
+                try:
+                    self._reply.close()  # Unblock readline; the delete above ends the stream.
+                except Exception:
+                    pass
             self._thread.join(timeout=5)
         self._teardown_ok = self._thread is None or not self._thread.is_alive()
         return self._teardown_ok
