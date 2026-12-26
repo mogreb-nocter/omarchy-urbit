@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import sys
 import tempfile
 import time
 import unittest
@@ -630,6 +631,75 @@ class HelloScenarioTests(SmokeBase):
     def test_result_is_json_serializable_and_statuses_agree(self):
         result = self.run_smoke(FakeHelloWorld())
         self.assertEqual(json.loads(json.dumps(result))['status'], 'pass')
+
+
+class SmokeCliTests(SmokeBase):
+    def argv(self, *args):
+        return ['lab', '--project', str(self.folder), *args]
+
+    def run_main(self, *args):
+        import contextlib
+        out = io.StringIO()
+        with patch.object(sys, 'argv', self.argv(*args)), \
+             contextlib.redirect_stdout(out):
+            code = lab.main()
+        return code, out.getvalue()
+
+    def test_inspect_lists_unfinished_journal(self):
+        lab.SmokeJournal(self.project(), 'run123', dict(pair=list(lab.SHIPS), source_hash='a' * 64),
+                         dict(local='x-L', remote='x-R', accept='x-A', decline='x-B'))
+        code, out = self.run_main('smoke', '--inspect')
+        self.assertEqual(code, 1)
+        self.assertIn('run123', out)
+        self.assertIn('--cleanup run123', out)
+
+    def test_inspect_empty_is_clean(self):
+        code, out = self.run_main('smoke', '--inspect')
+        self.assertEqual((code, out.strip()), (0, 'No unfinished smoke runs.'))
+
+    def test_smoke_json_prints_one_object_and_exit_code(self):
+        canned = dict(schema_version=1, run_id='r1', project='hello', desk='hello',
+                      pair=list(lab.SHIPS), status='pass', steps=[], first_failure=None,
+                      cleanup='cleaned', residue=dict(sends_retained=2),
+                      unverified=[], markers=None, next_safe_action='No action.')
+        with patch.object(lab, 'run_smoke', return_value=canned):
+            code, out = self.run_main('smoke', '--json')
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)['status'], 'pass')
+
+    def test_smoke_json_failure_exits_nonzero(self):
+        canned = dict(schema_version=1, run_id='r2', project='hello', desk='hello',
+                      pair=list(lab.SHIPS), status='failed', steps=[],
+                      first_failure=dict(step='delivery-a', category='assertion', message='nope'),
+                      cleanup='cleaned', residue=None, unverified=[], markers=None,
+                      next_safe_action='Fix it.')
+        with patch.object(lab, 'run_smoke', return_value=canned):
+            code, out = self.run_main('smoke', '--json')
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(out)['first_failure']['step'], 'delivery-a')
+
+    def test_cleanup_removes_only_journal_markers(self):
+        world = FakeHelloWorld()
+        world.agents['zod'].entries = [['keep', False], ['x-A', False], ['x-L', False]]
+        world.agents['zod'].inbox = [['~nec', 'x-B'], ['~nec', 'x-A'], ['~nec', 'keep-me']]
+        journal = lab.SmokeJournal(self.project(), 'run123', dict(pair=list(lab.SHIPS), source_hash='a' * 64),
+                                   dict(local='x-L', remote='x-R', accept='x-A', decline='x-B'))
+        journal.finish('uncertain', cleanup='uncertain')
+        with patch.object(lab, 'eligible', return_value=dict(pair=list(lab.SHIPS), source_hash='a' * 64)), \
+             patch.object(lab, 'Channel', lambda ship, **kw: world.channel_for(ship.name)), \
+             patch.object(lab.Ship, 'fresh_session', lambda self: None):
+            lab.cleanup_smoke(self.project(), 'run123')
+        self.assertEqual(world.agents['zod'].entries, [['keep', False]])
+        self.assertEqual(world.agents['zod'].inbox, [['~nec', 'keep-me']])
+        data = json.loads(journal.path.read_text())
+        self.assertEqual((data['status'], data['cleanup']), ('cleaned', 'cleaned'))
+
+    def test_cleanup_refuses_finished_journal(self):
+        journal = lab.SmokeJournal(self.project(), 'run123', dict(pair=list(lab.SHIPS), source_hash='a' * 64),
+                                   dict(local='x-L', remote='x-R', accept='x-A', decline='x-B'))
+        journal.finish('pass', cleanup='cleaned')
+        with self.assertRaisesRegex(lab.Refused, 'already pass'):
+            lab.cleanup_smoke(self.project(), 'run123')
 
 
 if __name__ == '__main__':

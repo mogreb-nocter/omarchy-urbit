@@ -1501,6 +1501,66 @@ def run_smoke(project, desk, ships, step_timeout=30, overall=180):
     return HelloSmoke(project, ships, evidence, journal, step_timeout, overall).run()
 
 
+def cleanup_smoke(project, run_id):
+    """Explicit, owner-approved cleanup of one interrupted run. Touches only
+    that run's exact markers; re-observes live state first. Caller holds the lock."""
+    path = smoke_journal_path(project, run_id)
+    require(path.is_file(), f'No smoke journal for {run_id}. Run ./lab smoke --inspect.')
+    data = json.loads(path.read_text())
+    require(data.get('status') in SMOKE_OPEN, f'Smoke run {run_id} is already {data.get("status")}.')
+    markers = data.get('markers') or {}
+    require(markers, 'Journal has no markers.')
+    ships = project.ships()
+    eligible(project, 'hello', ships)
+    ships[0].fresh_session()
+    channel = Channel(ships[0], app='hello', step_timeout=30).open()
+    try:
+        entries_sub = channel.subscribe('/entries')
+        channel.wait_watch(entries_sub)
+        channel.wait_diff(entries_sub, lambda latest: latest is not None)
+        inbox_sub = channel.subscribe('/inbox')
+        channel.wait_watch(inbox_sub)
+        channel.wait_diff(inbox_sub, lambda latest: latest is not None)
+        for key in ('local', 'accept'):
+            if any(row[0] == markers[key] for row in channel.snapshot(entries_sub) or []):
+                require('err' not in channel.wait_response(channel.poke({'del': markers[key]})),
+                        'Cleanup delete was rejected.')
+        for key in ('accept', 'decline'):
+            if any(row == ['~nec', markers[key]] for row in channel.snapshot(inbox_sub) or []):
+                require('err' not in channel.wait_response(channel.poke({'decline': ['~nec', markers[key]]})),
+                        'Cleanup decline was rejected.')
+        channel.wait_diff(entries_sub,
+                          lambda latest: latest is not None
+                          and not any(row[0] in (markers['local'], markers['accept']) for row in latest))
+        channel.wait_diff(inbox_sub,
+                          lambda latest: latest is not None
+                          and not any(row[1] in (markers['accept'], markers['decline']) for row in latest))
+    finally:
+        channel.close()
+    data['previous_status'] = data['status']
+    data['status'] = 'cleaned'
+    data['cleanup'] = 'cleaned'
+    write_record(path, data)
+
+
+def print_smoke(result, as_json=False):
+    if as_json:
+        print(json.dumps(result))
+        return
+    say(f"Smoke {result['status']}  run {result.get('run_id', '—')}")
+    for step in result['steps']:
+        say(f"  {step['name']}: {step['status']} ({step['elapsed']}s)")
+    if result.get('first_failure'):
+        f = result['first_failure']
+        say(f"  First failure: {f['step']} ({f['category']}): {f['message']}")
+    say(f"  Cleanup: {result['cleanup']}")
+    if result.get('residue'):
+        say(f"  Residue: {result['residue']['sends_retained']} send records retained")
+    for note in result.get('unverified', []):
+        say(f"  Unverified: {note}")
+    say(f"  Next: {result['next_safe_action']}")
+
+
 def status(project):
     now = activity(project.name)
     if now['busy']:
@@ -1788,11 +1848,14 @@ def menu_main(args):
 def main():
     parser = argparse.ArgumentParser(prog='lab', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--project', help='project folder (default: the current folder)')
-    parser.add_argument('action', choices=['menu', 'window', 'agent-start', 'review-start', 'create', 'new', 'list', 'recover', 'adopt', 'up', 'stop', 'status', 'check', 'push'])
+    parser.add_argument('action', choices=['menu', 'window', 'agent-start', 'review-start', 'create', 'new', 'list', 'recover', 'adopt', 'up', 'stop', 'status', 'check', 'push', 'smoke'])
     parser.add_argument('name', nargs='?', help='app name')
     parser.add_argument('app', nargs='?')
     parser.add_argument('token', nargs='?', help=argparse.SUPPRESS)
     parser.add_argument('--acknowledge', action='store_true', help='with up: the last start or stop failed; carry on')
+    parser.add_argument('--json', action='store_true', help='with smoke: print one JSON result object')
+    parser.add_argument('--inspect', action='store_true', help='with smoke: read-only list of unfinished runs')
+    parser.add_argument('--cleanup', metavar='RUN_ID', help='with smoke: clean up one interrupted run (explicit approval)')
     args = parser.parse_args()
     os.umask(0o077)
     if args.action == 'menu':
@@ -1826,6 +1889,26 @@ def main():
         if args.action == 'status':
             status(project)
             return 0
+        if args.action == 'smoke':
+            if args.inspect:
+                found = inspect_smoke(project)
+                if not found:
+                    say('No unfinished smoke runs.')
+                for info in found:
+                    say(f"{info['run_id']}  {info['status']}  last step: {info['last_step']} "
+                        f"({info['last_step_status']})  cleanup: {info['cleanup']}")
+                    say(f"  Next: {info['next']}")
+                return 1 if found else 0
+            desk = args.name or 'hello'
+            require(desk in project.desks, f'No app named {desk} in desks/.')
+            with project.lock():
+                if args.cleanup:
+                    cleanup_smoke(project, args.cleanup)
+                    say(f'{args.cleanup}  cleaned')
+                    return 0
+                result = run_smoke(project, desk, project.ships())
+            print_smoke(result, args.json)
+            return 0 if result['status'] == 'pass' else 1
         with project.lock(recovery=args.action == 'recover'):
             if args.action == 'recover':
                 result, why = project.recover()
