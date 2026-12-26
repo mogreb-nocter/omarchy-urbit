@@ -1181,14 +1181,15 @@ class Channel:
         except TransportLost:
             self._teardown_ok = False
             return False
-        if self._thread:
+        thread = self._thread
+        if thread:
             if self._reply is not None:
                 try:
                     self._reply.close()  # Unblock readline; the delete above ends the stream.
                 except Exception:
                     pass
-            self._thread.join(timeout=5)
-        self._teardown_ok = self._thread is None or not self._thread.is_alive()
+            thread.join(timeout=5)
+        self._teardown_ok = thread is None or not thread.is_alive()
         return self._teardown_ok
 
 
