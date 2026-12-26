@@ -1432,9 +1432,9 @@ class HelloSmoke:
         self.journal.intent('follow')
         try:
             self._follow_inner()
-        except SmokeTimeout:
+        except SmokeTimeout as e:
             raise StepFailure('follow', 'assertion',
-                              'Follow did not produce the expected /followed update.')
+                              f'Follow phase timed out: {e}') from None
 
     def _follow_inner(self):
         n_followed = self.nec.subscribe('/followed')
