@@ -1242,6 +1242,265 @@ def inspect_smoke(project):
     return out
 
 
+class StepFailure(Refused):
+    """A scenario assertion failed. category: assertion|interference|inconclusive."""
+
+    def __init__(self, step, category, message):
+        super().__init__(message)
+        self.step, self.category, self.message = step, category, message
+
+
+class HelloSmoke:
+    """The Hello pilot scenario (design §3). Lab owns transport and the
+    journal; this adapter owns payloads, predicates and cleanup."""
+
+    def __init__(self, project, ships, evidence, journal, step_timeout=30, overall=180):
+        self.project, self.ships, self.evidence, self.journal = project, ships, evidence, journal
+        self.step_timeout, self.overall = step_timeout, overall
+        self.started = time.monotonic()
+        self.markers = journal.data['markers']
+        self.steps, self.first_failure = [], None
+        self.status, self.cleanup, self.residue = 'pass', 'not-started', None
+        self.unverified = ['Exact compiled agent revision is not proven by source, page or behavior alone.']
+        self.zod = self.nec = None
+        self.z_entries = self.z_inbox = self.n_sends = None
+        self.baselines = {}
+
+    def _step(self, name, fn):
+        if time.monotonic() - self.started > self.overall:
+            raise StepFailure(name, 'inconclusive', 'Overall smoke deadline exceeded.')
+        started = time.monotonic()
+        try:
+            fn()
+        except StepFailure:
+            self.steps.append(dict(name=name, status='failed',
+                                   elapsed=round(time.monotonic() - started, 2)))
+            raise
+        self.journal.outcome(name, 'passed')
+        self.steps.append(dict(name=name, status='passed',
+                               elapsed=round(time.monotonic() - started, 2)))
+
+    def _poke_ok(self, channel, payload, ship=None):
+        rid = channel.poke(payload, ship=ship)
+        self.journal.intent(self._current, request_id=rid)
+        event = channel.wait_response(rid)
+        if 'err' in event:
+            raise StepFailure(self._current, 'assertion', f'Poke {payload} was rejected.')
+        return event
+
+    def _channels(self):
+        self.ships[0].fresh_session()
+        self.ships[1].fresh_session()
+        self.zod = Channel(self.ships[0], app='hello', step_timeout=self.step_timeout).open()
+        self.nec = Channel(self.ships[1], app='hello', step_timeout=self.step_timeout).open()
+
+    def _baseline(self):
+        self._current = 'baseline'
+        self.journal.intent('baseline')
+        self.z_entries = self.zod.subscribe('/entries')
+        self.zod.wait_watch(self.z_entries)
+        self.zod.wait_diff(self.z_entries, lambda latest: latest is not None)
+        self.z_inbox = self.zod.subscribe('/inbox')
+        self.zod.wait_watch(self.z_inbox)
+        self.zod.wait_diff(self.z_inbox, lambda latest: latest is not None)
+        self.n_sends = self.nec.subscribe('/sends')
+        self.nec.wait_watch(self.n_sends)
+        self.nec.wait_diff(self.n_sends, lambda latest: latest is not None)
+        self.baselines = dict(entries=self.zod.snapshot(self.z_entries),
+                              inbox=self.zod.snapshot(self.z_inbox),
+                              sends=self.nec.snapshot(self.n_sends))
+        for marker in self.markers.values():
+            if any(marker == row[0] for row in self.baselines['entries']) \
+                    or any(marker == row[1] for row in self.baselines['inbox']) \
+                    or any(marker == row[1] for row in self.baselines['sends']):
+                raise StepFailure('baseline', 'interference', 'Marker already present before the run.')
+
+    def _local_control(self):
+        self._current = 'local-control'
+        self.journal.intent('local-control')
+        marker = self.markers['local']
+        self._poke_ok(self.zod, {'add': marker})
+        self.zod.wait_diff(self.z_entries,
+                           lambda latest: latest is not None and latest == [[marker, False]] + self.baselines['entries'])
+        self._poke_ok(self.zod, {'del': marker})
+        self.zod.wait_diff(self.z_entries, lambda latest: latest == self.baselines['entries'])
+
+    def _delivery(self, which, step_name):
+        self._current = step_name
+        marker = self.markers[which]
+        self.journal.intent(self._current)
+        before = len(self.nec.history(self.n_sends))
+        entries_before = self.zod.snapshot(self.z_entries)
+        self._poke_ok(self.nec, {'send': ['~zod', marker]})
+        def transition(history):
+            seen_pending = False
+            for snap in history[before:]:
+                for row in snap:
+                    if row[0] == '~zod' and row[1] == marker:
+                        if row[2] == 'pending':
+                            seen_pending = True
+                        elif row[2] == 'ok' and seen_pending:
+                            return True
+            return False
+        try:
+            self.nec.wait_history(self.n_sends, transition)
+        except SmokeTimeout:
+            if any(row[2] == 'fail' for snap in self.nec.history(self.n_sends)[before:]
+                   for row in snap if row[1] == marker):
+                raise StepFailure(self._current, 'assertion', 'Send reported failure.')
+            raise StepFailure(self._current, 'assertion',
+                              'No pending to ok transition observed for the marker.')
+        self.zod.wait_diff(self.z_inbox,
+                           lambda latest: latest is not None
+                           and sum(1 for row in latest if row == ['~nec', marker]) == 1
+                           and latest == [['~nec', marker]] + self.baselines['inbox'])
+        if self.zod.snapshot(self.z_entries) != entries_before:
+            raise StepFailure(self._current, 'interference', 'Entries changed before acceptance.')
+
+    def _remote_restriction(self):
+        self._current = 'remote-restriction'
+        self.journal.intent('remote-restriction')
+        rid = self.nec.poke({'add': self.markers['remote']}, ship='zod')
+        self.journal.intent(self._current, request_id=rid)
+        try:
+            event = self.nec.wait_response(rid)
+        except SmokeTimeout:
+            raise StepFailure(self._current, 'inconclusive',
+                              'Remote targeting could not be qualified; check blocked.')
+        if 'err' not in event:
+            raise StepFailure(self._current, 'assertion', 'Remote add was accepted.')
+        self.unverified.append('Guard attribution for the remote rejection is unverified.')
+        fresh = self.zod.subscribe('/entries')
+        self.zod.wait_watch(fresh)
+        self.zod.wait_diff(fresh, lambda latest: latest == self.baselines['entries'])
+
+    def _accept_a(self):
+        self._current = 'accept-a'
+        self.journal.intent('accept-a')
+        self._poke_ok(self.zod, {'accept': ['~nec', self.markers['accept']]})
+        self.zod.wait_diff(self.z_entries,
+                           lambda latest: latest == [[self.markers['accept'], False]] + self.baselines['entries'])
+        self.zod.wait_diff(self.z_inbox, lambda latest: latest == self.baselines['inbox'])
+
+    def _decline_b(self):
+        self._current = 'decline-b'
+        self.journal.intent('decline-b')
+        self._poke_ok(self.zod, {'decline': ['~nec', self.markers['decline']]})
+        self.zod.wait_diff(self.z_inbox, lambda latest: latest == self.baselines['inbox'])
+        self.zod.wait_diff(self.z_entries,
+                           lambda latest: latest == [[self.markers['accept'], False]] + self.baselines['entries'])
+
+    def _final_cleanup(self):
+        self._current = 'cleanup'
+        self.journal.intent('cleanup')
+        self._poke_ok(self.zod, {'del': self.markers['accept']})
+        self.zod.wait_diff(self.z_entries, lambda latest: latest == self.baselines['entries'])
+        self.zod.wait_diff(self.z_inbox, lambda latest: latest == self.baselines['inbox'])
+        sends = self.nec.snapshot(self.n_sends)
+        expected = [['~zod', self.markers['decline'], 'ok'], ['~zod', self.markers['accept'], 'ok']]
+        if sends[:2] != expected or sends[2:] != self.baselines['sends']:
+            raise StepFailure('cleanup', 'assertion', 'Send history does not match the expected residue.')
+        self.residue = dict(sends_retained=2, sequence_advancement='inferred from source')
+        self.cleanup = 'cleaned'
+
+    def _cleanup_after_failure(self):
+        """Best-effort: touch only exact baseline-absent run markers."""
+        if not self.zod or self._dead_channels():
+            self.cleanup = 'uncertain'
+            return
+        try:
+            entries = self.zod.snapshot(self.z_entries) or []
+            for key in ('local', 'accept'):
+                if any(row[0] == self.markers[key] for row in entries):
+                    self.zod.poke({'del': self.markers[key]})
+            inbox = self.zod.snapshot(self.z_inbox) or []
+            for key in ('accept', 'decline'):
+                if any(row == ['~nec', self.markers[key]] for row in inbox):
+                    self.zod.poke({'decline': ['~nec', self.markers[key]]})
+            self.zod.wait_diff(self.z_entries, lambda latest: latest == self.baselines['entries'])
+            self.zod.wait_diff(self.z_inbox, lambda latest: latest == self.baselines['inbox'])
+            self.cleanup = 'cleaned'
+        except Exception:
+            self.cleanup = 'uncertain'
+
+    def _dead_channels(self):
+        return bool((self.zod and getattr(self.zod, '_dead', None))
+                    or (self.nec and getattr(self.nec, '_dead', None)))
+
+    def run(self):
+        try:
+            self._channels()
+            self._step('baseline', self._baseline)
+            self._step('local-control', self._local_control)
+            self._step('delivery-a', lambda: self._delivery('accept', 'delivery-a'))
+            self._step('remote-restriction', self._remote_restriction)
+            self._step('accept-a', self._accept_a)
+            self._step('delivery-b', lambda: self._delivery('decline', 'delivery-b'))
+            self._step('decline-b', self._decline_b)
+            self._step('cleanup', self._final_cleanup)
+        except StepFailure as e:
+            self.status = 'inconclusive' if e.category == 'inconclusive' else 'failed'
+            self.first_failure = dict(step=e.step, category=e.category, message=e.message)
+            self._cleanup_after_failure()
+        except TransportLost as e:
+            self.status = 'uncertain'
+            self.first_failure = dict(step=getattr(self, '_current', 'run'),
+                                      category='transport', message=str(e))
+            self._cleanup_after_failure()
+        except SmokeTimeout as e:
+            self.status = 'uncertain'
+            self.first_failure = dict(step=getattr(self, '_current', 'run'),
+                                      category='uncertain', message=str(e))
+            self._cleanup_after_failure()
+        except Exception as e:
+            self.status = 'uncertain'
+            self.first_failure = dict(step=getattr(self, '_current', 'run'),
+                                      category='uncertain', message='Unexpected smoke error.')
+            self._cleanup_after_failure()
+        teardown = True
+        for channel in (self.zod, self.nec):
+            if channel:
+                teardown = channel.close() and teardown
+        if not teardown and self.status == 'pass':
+            self.status = 'uncertain'
+            self.first_failure = dict(step='teardown', category='uncertain',
+                                      message='Channel teardown was not confirmed.')
+        self.journal.finish(self.status, cleanup=self.cleanup)
+        return self.result()
+
+    def result(self):
+        next_action = {
+            'pass': 'No action. Preview each ship separately for UI review.',
+            'failed': 'Fix the first failing step, then re-run ./lab check and ./lab push before smoke.',
+            'inconclusive': 'Do not retry blindly. Inspect the journal with ./lab smoke --inspect.',
+            'uncertain': 'Inspect the journal with ./lab smoke --inspect; clean up only with explicit approval.',
+            'refused': 'Resolve the preflight refusal first.',
+        }[self.status]
+        return dict(schema_version=1, run_id=self.journal.data['run_id'], project=self.project.name,
+                    desk='hello', pair=self.evidence['pair'], source_hash=self.evidence['source_hash'],
+                    markers=self.markers, status=self.status, steps=self.steps,
+                    first_failure=self.first_failure, cleanup=self.cleanup, residue=self.residue,
+                    unverified=self.unverified, next_safe_action=next_action)
+
+
+def run_smoke(project, desk, ships, step_timeout=30, overall=180):
+    try:
+        require_no_unfinished(project)
+        evidence = eligible(project, desk, ships)
+    except Refused as e:
+        return dict(schema_version=1, project=project.name, desk=desk, pair=list(SHIPS),
+                    status='refused', steps=[], first_failure=dict(step='preflight', category='refused',
+                                                                   message=str(e)),
+                    cleanup='not-started', residue=None, markers=None,
+                    unverified=['No application action was taken.'],
+                    next_safe_action='Resolve the preflight refusal, then re-run ./lab smoke.')
+    run_id = secrets.token_hex(8)
+    prefix = f'smoke-{run_id[:8]}-'
+    markers = dict(local=prefix + 'L', remote=prefix + 'R', accept=prefix + 'A', decline=prefix + 'B')
+    journal = SmokeJournal(project, run_id, evidence, markers)
+    return HelloSmoke(project, ships, evidence, journal, step_timeout, overall).run()
+
+
 def status(project):
     now = activity(project.name)
     if now['busy']:

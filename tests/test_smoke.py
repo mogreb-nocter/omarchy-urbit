@@ -441,5 +441,196 @@ class JournalTests(SmokeBase):
             lab.require_no_unfinished(self.project())
 
 
+class FakeHelloAgent:
+    """Synchronous in-memory model of desks/hello/app/hello.hoon."""
+
+    def __init__(self, name, drop_delivery=False, skip_pending=False, accept_remote=False):
+        self.name, self.entries, self.inbox, self.sends, self.seq = name, [], [], [], 0
+        self.drop_delivery, self.skip_pending, self.accept_remote = drop_delivery, skip_pending, accept_remote
+        self.channels = []
+
+    def snapshot(self, path):
+        if path == '/entries':
+            return [list(e) for e in self.entries]
+        if path == '/inbox':
+            return [list(e) for e in self.inbox]
+        return [list(e) for e in self.sends]
+
+    def emit(self, path):
+        for channel in self.channels:
+            channel.note(path, self.snapshot(path))
+
+    def apply(self, sender, payload):
+        text = next(iter(payload.values())) if len(payload) == 1 else None
+        key = next(iter(payload))
+        if key == 'inbox':
+            if sender == self.name:
+                return 'err'
+            self.inbox = [[sender, text]] + [e for e in self.inbox if e != [sender, text]]
+            self.emit('/inbox')
+            return 'ok'
+        if sender != self.name and not (key == 'add' and self.accept_remote):
+            return 'err'
+        if key == 'add':
+            self.entries = [[text, False]] + [e for e in self.entries if e[0] != text]
+            self.emit('/entries')
+        elif key == 'del':
+            self.entries = [e for e in self.entries if e[0] != text]
+            self.emit('/entries')
+        elif key == 'send':
+            target, text = payload['send']
+            if target == self.name:
+                self.entries = [[text, False]] + [e for e in self.entries if e[0] != text]
+                self.emit('/entries')
+                return 'ok'
+            self.seq += 1
+            self.sends.insert(0, [target, text, 'pending'])
+            if not self.skip_pending:
+                self.emit('/sends')
+            if self.drop_delivery:
+                self.sends[0][2] = 'fail'
+            else:
+                world = self.world
+                dest = world.agents[target[1:]]
+                dest.inbox = [[self.name, text]] + [e for e in dest.inbox if e != [self.name, text]]
+                dest.emit('/inbox')
+                self.sends[0][2] = 'ok'
+            self.emit('/sends')
+        elif key == 'accept':
+            sender, text = payload['accept']
+            self.entries = [[text, False]] + [e for e in self.entries if e[0] != text]
+            self.inbox = [e for e in self.inbox if e != [sender, text]]
+            self.emit('/entries')
+            self.emit('/inbox')
+        elif key == 'decline':
+            sender, text = payload['decline']
+            self.inbox = [e for e in self.inbox if e != [sender, text]]
+            self.emit('/inbox')
+        return 'ok'
+
+
+class FakeHelloChannel:
+    """Channel-shaped fake bound to one agent; pokes route by target ship."""
+
+    def __init__(self, world, agent):
+        self.world, self.agent = world, agent
+        self._next_id, self._subs, self._responses = 0, {}, {}
+        agent.channels.append(self)
+
+    def open(self):
+        return self
+
+    def subscribe(self, path):
+        self._next_id += 1
+        rid = self._next_id
+        snap = self.agent.snapshot(path)
+        self._subs[rid] = {'path': path, 'latest': snap, 'history': [snap]}
+        return rid
+
+    def poke(self, payload, ship=None):
+        self._next_id += 1
+        rid = self._next_id
+        target = self.world.agents[ship or self.agent.name[1:]]
+        result = target.apply(self.agent.name, payload)
+        self._responses[rid] = {'id': rid, 'response': 'poke',
+                                **({'ok': 'ok'} if result == 'ok' else {'err': 'rejected'})}
+        return rid
+
+    def wait_watch(self, rid, timeout=None):
+        return {'id': rid, 'response': 'watch', 'ok': 'ok'}
+
+    def wait_response(self, rid, timeout=None):
+        return self._responses[rid]
+
+    def wait_diff(self, sub, predicate, timeout=None):
+        deadline = time.monotonic() + (timeout if timeout is not None else 5)
+        while time.monotonic() < deadline:
+            if predicate(self._subs[sub]['latest']):
+                return self._subs[sub]['latest']
+            time.sleep(0.01)
+        raise lab.SmokeTimeout('fake: no diff')
+
+    def wait_history(self, sub, predicate, timeout=None):
+        deadline = time.monotonic() + (timeout if timeout is not None else 5)
+        while time.monotonic() < deadline:
+            if predicate(self._subs[sub]['history']):
+                return self._subs[sub]['history']
+            time.sleep(0.01)
+        raise lab.SmokeTimeout('fake: no history')
+
+    def snapshot(self, sub):
+        return self._subs[sub]['latest']
+
+    def history(self, sub):
+        return list(self._subs[sub]['history'])
+
+    def note(self, path, snap):
+        for sub in self._subs.values():
+            if sub['path'] == path:
+                sub['latest'] = snap
+                sub['history'].append(snap)
+
+    def close(self):
+        return True
+
+
+class FakeHelloWorld:
+    def __init__(self, **agent_kw):
+        self.agents = {'zod': FakeHelloAgent('~zod', **agent_kw),
+                       'nec': FakeHelloAgent('~nec', **agent_kw)}
+        for agent in self.agents.values():
+            agent.world = self
+
+    def channel_for(self, ship_name):
+        return FakeHelloChannel(self, self.agents[ship_name[1:]])
+
+
+class HelloScenarioTests(SmokeBase):
+    def run_smoke(self, world):
+        project = self.project()
+        evidence = dict(pair=list(lab.SHIPS), source_hash='a' * 64)
+        with patch.object(lab, 'eligible', return_value=evidence), \
+             patch.object(lab, 'Channel', lambda ship, **kw: world.channel_for(ship.name)), \
+             patch.object(lab.Ship, 'fresh_session', lambda self: None):
+            return lab.run_smoke(project, 'hello', project.ships(),
+                                 step_timeout=2, overall=30)
+
+    def test_happy_path_passes_and_cleans_up(self):
+        world = FakeHelloWorld()
+        world.agents['zod'].entries = [['keep', False]]
+        result = self.run_smoke(world)
+        self.assertEqual(result['status'], 'pass', result)
+        self.assertEqual([s['name'] for s in result['steps']],
+                         ['baseline', 'local-control', 'delivery-a', 'remote-restriction',
+                          'accept-a', 'delivery-b', 'decline-b', 'cleanup'])
+        self.assertEqual(world.agents['zod'].entries, [['keep', False]])
+        self.assertEqual(world.agents['zod'].inbox, [])
+        self.assertEqual([s[1] for s in world.agents['nec'].sends[:2]],
+                         [result['markers']['decline'], result['markers']['accept']])
+        self.assertEqual(result['residue']['sends_retained'], 2)
+        journal = json.loads((self.project().records / f'smoke-{result["run_id"]}.json').read_text())
+        self.assertEqual((journal['status'], journal['cleanup']), ('pass', 'cleaned'))
+
+    def test_dropped_delivery_fails_at_delivery(self):
+        result = self.run_smoke(FakeHelloWorld(drop_delivery=True))
+        self.assertEqual(result['status'], 'failed')
+        self.assertEqual(result['first_failure']['step'], 'delivery-a')
+
+    def test_missing_pending_transition_fails(self):
+        result = self.run_smoke(FakeHelloWorld(skip_pending=True))
+        self.assertEqual(result['status'], 'failed')
+        self.assertEqual(result['first_failure']['step'], 'delivery-a')
+        self.assertIn('pending', result['first_failure']['message'])
+
+    def test_remote_add_accepted_fails(self):
+        result = self.run_smoke(FakeHelloWorld(accept_remote=True))
+        self.assertEqual(result['status'], 'failed')
+        self.assertEqual(result['first_failure']['step'], 'remote-restriction')
+
+    def test_result_is_json_serializable_and_statuses_agree(self):
+        result = self.run_smoke(FakeHelloWorld())
+        self.assertEqual(json.loads(json.dumps(result))['status'], 'pass')
+
+
 if __name__ == '__main__':
     unittest.main()
