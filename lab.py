@@ -1346,7 +1346,7 @@ class HelloSmoke:
         marker = self.markers['local']
         self._poke_ok(self.zod, {'add': marker})
         self.zod.wait_diff(self.z_entries,
-                           lambda latest: latest is not None and latest == [[marker, False]] + self.baselines['entries'])
+                           lambda latest: latest is not None and latest == [[marker, False, 'zod']] + self.baselines['entries'])
         self._poke_ok(self.zod, {'del': marker})
         self.zod.wait_diff(self.z_entries, lambda latest: latest == self.baselines['entries'])
 
@@ -1416,7 +1416,7 @@ class HelloSmoke:
         self.journal.intent('accept-a')
         self._poke_ok(self.zod, {'accept': ['~nec', self.markers['accept']]})
         self.zod.wait_diff(self.z_entries,
-                           lambda latest: latest == [[self.markers['accept'], False]] + self.baselines['entries'])
+                           lambda latest: latest == [[self.markers['accept'], False, 'nec']] + self.baselines['entries'])
         self.zod.wait_diff(self.z_inbox, lambda latest: latest == self.baselines['inbox'])
 
     def _decline_b(self):
@@ -1425,7 +1425,7 @@ class HelloSmoke:
         self._poke_ok(self.zod, {'decline': ['~nec', self.markers['decline']]})
         self.zod.wait_diff(self.z_inbox, lambda latest: latest == self.baselines['inbox'])
         self.zod.wait_diff(self.z_entries,
-                           lambda latest: latest == [[self.markers['accept'], False]] + self.baselines['entries'])
+                           lambda latest: latest == [[self.markers['accept'], False, 'nec']] + self.baselines['entries'])
 
     def _final_cleanup(self):
         self._current = 'cleanup'

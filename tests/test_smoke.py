@@ -490,7 +490,7 @@ class FakeHelloAgent:
         if sender != self.name and not (key == 'add' and self.accept_remote):
             return 'err'
         if key == 'add':
-            self.entries = [[text, False]] + [e for e in self.entries if e[0] != text]
+            self.entries = [[text, False, self.name[1:]]] + [e for e in self.entries if e[0] != text]
             self.emit('/entries')
         elif key == 'del':
             self.entries = [e for e in self.entries if e[0] != text]
@@ -498,7 +498,7 @@ class FakeHelloAgent:
         elif key == 'send':
             target, text = payload['send']
             if target == self.name:
-                self.entries = [[text, False]] + [e for e in self.entries if e[0] != text]
+                self.entries = [[text, False, self.name[1:]]] + [e for e in self.entries if e[0] != text]
                 self.emit('/entries')
                 return 'ok'
             self.seq += 1
@@ -517,7 +517,7 @@ class FakeHelloAgent:
         elif key == 'accept':
             sender, text = payload['accept']
             sender = sender.removeprefix('~')
-            self.entries = [[text, False]] + [e for e in self.entries if e[0] != text]
+            self.entries = [[text, False, sender]] + [e for e in self.entries if e[0] != text]
             self.inbox = [e for e in self.inbox if e != [sender, text]]
             self.emit('/entries')
             self.emit('/inbox')
@@ -621,13 +621,13 @@ class HelloScenarioTests(SmokeBase):
 
     def test_happy_path_passes_and_cleans_up(self):
         world = FakeHelloWorld()
-        world.agents['zod'].entries = [['keep', False]]
+        world.agents['zod'].entries = [['keep', False, None]]
         result = self.run_smoke(world)
         self.assertEqual(result['status'], 'pass', result)
         self.assertEqual([s['name'] for s in result['steps']],
                          ['baseline', 'local-control', 'delivery-a', 'remote-restriction',
                           'accept-a', 'delivery-b', 'decline-b', 'cleanup'])
-        self.assertEqual(world.agents['zod'].entries, [['keep', False]])
+        self.assertEqual(world.agents['zod'].entries, [['keep', False, None]])
         self.assertEqual(world.agents['zod'].inbox, [])
         self.assertEqual([s[1] for s in world.agents['nec'].sends[:2]],
                          [result['markers']['decline'], result['markers']['accept']])
@@ -709,7 +709,7 @@ class SmokeCliTests(SmokeBase):
 
     def test_cleanup_removes_only_journal_markers(self):
         world = FakeHelloWorld()
-        world.agents['zod'].entries = [['keep', False], ['x-A', False], ['x-L', False]]
+        world.agents['zod'].entries = [['keep', False, None], ['x-A', False, None], ['x-L', False, None]]
         world.agents['zod'].inbox = [['nec', 'x-B'], ['nec', 'x-A'], ['nec', 'keep-me']]
         journal = lab.SmokeJournal(self.project(), 'run123', dict(pair=list(lab.SHIPS), source_hash='a' * 64),
                                    dict(local='x-L', remote='x-R', accept='x-A', decline='x-B'))
@@ -718,7 +718,7 @@ class SmokeCliTests(SmokeBase):
              patch.object(lab, 'Channel', lambda ship, **kw: world.channel_for(ship.name)), \
              patch.object(lab.Ship, 'fresh_session', lambda self: None):
             lab.cleanup_smoke(self.project(), 'run123')
-        self.assertEqual(world.agents['zod'].entries, [['keep', False]])
+        self.assertEqual(world.agents['zod'].entries, [['keep', False, None]])
         self.assertEqual(world.agents['zod'].inbox, [['nec', 'keep-me']])
         data = json.loads(journal.path.read_text())
         self.assertEqual((data['status'], data['cleanup']), ('cleaned', 'cleaned'))
