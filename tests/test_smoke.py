@@ -462,9 +462,12 @@ class JournalTests(SmokeBase):
 class FakeHelloAgent:
     """Synchronous in-memory model of desks/hello/app/hello.hoon."""
 
-    def __init__(self, name, drop_delivery=False, skip_pending=False, accept_remote=False):
+    def __init__(self, name, drop_delivery=False, skip_pending=False, accept_remote=False,
+                 refuse_allow=False):
         self.name, self.entries, self.inbox, self.sends, self.seq = name, [], [], [], 0
         self.drop_delivery, self.skip_pending, self.accept_remote = drop_delivery, skip_pending, accept_remote
+        self.refuse_allow = refuse_allow
+        self.allowed, self.followed, self.cache = set(), set(), {}
         self.channels = []
 
     def snapshot(self, path):
@@ -472,11 +475,22 @@ class FakeHelloAgent:
             return [list(e) for e in self.entries]
         if path == '/inbox':
             return [list(e) for e in self.inbox]
+        if path == '/allowed':
+            return sorted(self.allowed)
+        if path == '/followed':
+            return [[bare, [list(e) for e in self.cache.get(bare, [])]]
+                    for bare in sorted(self.followed)]
         return [list(e) for e in self.sends]
 
     def emit(self, path):
         for channel in self.channels:
             channel.note(path, self.snapshot(path))
+
+    def _propagate(self):
+        for follower in list(self.world.followers.get(self.name[1:], [])):
+            agent = self.world.agents[follower]
+            agent.cache[self.name[1:]] = [list(e) for e in self.entries]
+            agent.emit('/followed')
 
     def apply(self, sender, payload):
         text = next(iter(payload.values())) if len(payload) == 1 else None
@@ -492,9 +506,11 @@ class FakeHelloAgent:
         if key == 'add':
             self.entries = [[text, False, self.name[1:]]] + [e for e in self.entries if e[0] != text]
             self.emit('/entries')
+            self._propagate()
         elif key == 'del':
             self.entries = [e for e in self.entries if e[0] != text]
             self.emit('/entries')
+            self._propagate()
         elif key == 'send':
             target, text = payload['send']
             if target == self.name:
@@ -521,11 +537,41 @@ class FakeHelloAgent:
             self.inbox = [e for e in self.inbox if e != [sender, text]]
             self.emit('/entries')
             self.emit('/inbox')
+            self._propagate()
         elif key == 'decline':
             sender, text = payload['decline']
             sender = sender.removeprefix('~')
             self.inbox = [e for e in self.inbox if e != [sender, text]]
             self.emit('/inbox')
+        elif key == 'allow':
+            if not self.refuse_allow:
+                self.allowed.add(payload['allow'].removeprefix('~'))
+            self.emit('/allowed')
+        elif key == 'unallow':
+            target = payload['unallow'].removeprefix('~')
+            self.allowed.discard(target)
+            for follower in list(self.world.followers.get(self.name[1:], [])):
+                agent = self.world.agents[follower]
+                agent.followed.discard(self.name[1:])
+                agent.cache.pop(self.name[1:], None)
+                agent.emit('/followed')
+            self.world.followers[self.name[1:]] = set()
+            self.emit('/allowed')
+        elif key == 'follow':
+            target = payload['follow'].removeprefix('~')
+            if target not in self.followed:
+                dest = self.world.agents.get(target)
+                if dest is not None and self.name[1:] in dest.allowed:
+                    self.world.followers.setdefault(target, set()).add(self.name[1:])
+                    self.followed.add(target)
+                    self.cache[target] = [list(e) for e in dest.entries]
+            self.emit('/followed')
+        elif key == 'unfollow':
+            target = payload['unfollow'].removeprefix('~')
+            self.followed.discard(target)
+            self.cache.pop(target, None)
+            self.world.followers.get(target, set()).discard(self.name[1:])
+            self.emit('/followed')
         return 'ok'
 
 
@@ -599,6 +645,7 @@ class FakeHelloChannel:
 class FakeHelloWorld:
     def __init__(self, remote_refused=False, **agent_kw):
         self.remote_refused = remote_refused
+        self.followers = {}
         self.agents = {'zod': FakeHelloAgent('~zod', **agent_kw),
                        'nec': FakeHelloAgent('~nec', **agent_kw)}
         for agent in self.agents.values():
@@ -626,7 +673,7 @@ class HelloScenarioTests(SmokeBase):
         self.assertEqual(result['status'], 'pass', result)
         self.assertEqual([s['name'] for s in result['steps']],
                          ['baseline', 'local-control', 'delivery-a', 'remote-restriction',
-                          'accept-a', 'delivery-b', 'decline-b', 'cleanup'])
+                          'accept-a', 'delivery-b', 'decline-b', 'follow', 'cleanup'])
         self.assertEqual(world.agents['zod'].entries, [['keep', False, None]])
         self.assertEqual(world.agents['zod'].inbox, [])
         self.assertEqual([s[1] for s in world.agents['nec'].sends[:2]],
@@ -656,6 +703,11 @@ class HelloScenarioTests(SmokeBase):
         self.assertEqual(result['status'], 'pass', result)
         self.assertTrue(any('Remote %add rejection is unverified' in note
                             for note in result['unverified']))
+
+    def test_follow_refused_fails_at_follow(self):
+        result = self.run_smoke(FakeHelloWorld(refuse_allow=True))
+        self.assertEqual(result['status'], 'failed')
+        self.assertEqual(result['first_failure']['step'], 'follow')
 
     def test_result_is_json_serializable_and_statuses_agree(self):
         result = self.run_smoke(FakeHelloWorld())

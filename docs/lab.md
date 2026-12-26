@@ -27,9 +27,12 @@ What it does (Hello pilot): snapshots `/entries`, `/inbox` and `/sends`; proves 
 local add/delete on `~zod`; sends from `~nec` and requires a `pending` → `ok`
 send record plus the entry in `~zod`'s Inbox; attempts a remotely targeted add
 and requires the marker not to be applied; then Accept, a second delivery,
-Decline, and cleanup. Eyre channels are single-ship, so the cross-ship poke is
-refused before the agent sees it: the guard itself is recorded as unverified.
-Markers are `smoke-<run>-L/R/A/B`. On success, entries and Inbox return to
+Decline, and a follow round-trip: `~zod` allows `~nec`, `~nec` follows and
+receives the initial fact plus a live add, then `~zod` unallows and no further
+updates arrive. Cleanup restores baseline. Eyre channels are single-ship, so
+the cross-ship poke is refused before the agent sees it: the guard itself is
+recorded as unverified.
+Markers are `smoke-<run>-L/R/A/B/F/G`. On success, entries and Inbox return to
 baseline and `~nec` keeps two `ok` send records — that residue is expected. The
 page is not tested; preview separately.
 

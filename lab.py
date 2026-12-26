@@ -1427,10 +1427,48 @@ class HelloSmoke:
         self.zod.wait_diff(self.z_entries,
                            lambda latest: latest == [[self.markers['accept'], False, 'nec']] + self.baselines['entries'])
 
+    def _follow(self):
+        self._current = 'follow'
+        self.journal.intent('follow')
+        try:
+            self._follow_inner()
+        except SmokeTimeout:
+            raise StepFailure('follow', 'assertion',
+                              'Follow did not produce the expected /followed update.')
+
+    def _follow_inner(self):
+        n_followed = self.nec.subscribe('/followed')
+        self.nec.wait_watch(n_followed)
+        self.nec.wait_diff(n_followed, lambda latest: latest is not None)
+        self._poke_ok(self.zod, {'allow': '~nec'})
+        self._poke_ok(self.nec, {'follow': '~zod'})
+        def row(latest, ship):
+            for entry in (latest or []):
+                if entry[0] == ship:
+                    return entry[1]
+            return None
+        # Initial fact: the followed ship's current entries arrive.
+        self.nec.wait_diff(n_followed, lambda latest: row(latest, 'zod') is not None)
+        # Live update: a new entry on ~zod reaches ~nec's cache.
+        self._poke_ok(self.zod, {'add': self.markers['follow']})
+        self.nec.wait_diff(n_followed, lambda latest:
+                           [self.markers['follow'], False, 'zod'] in (row(latest, 'zod') or []))
+        # Removal: unallow kicks ~nec, the re-watch is refused, and the
+        # follow is dropped (watch-ack nack).
+        self._poke_ok(self.zod, {'unallow': '~nec'})
+        self.nec.wait_diff(n_followed, lambda latest: latest == [])
+        # No further updates after removal.
+        self._poke_ok(self.zod, {'add': self.markers['follow2']})
+        self.zod.wait_diff(self.z_entries, lambda latest:
+                           any(r[0] == self.markers['follow2'] for r in (latest or [])))
+        if self.nec.snapshot(n_followed) != []:
+            raise StepFailure('follow', 'assertion', 'Followed updates continued after unallow.')
+
     def _final_cleanup(self):
         self._current = 'cleanup'
         self.journal.intent('cleanup')
-        self._poke_ok(self.zod, {'del': self.markers['accept']})
+        for key in ('accept', 'follow', 'follow2'):
+            self._poke_ok(self.zod, {'del': self.markers[key]})
         self.zod.wait_diff(self.z_entries, lambda latest: latest == self.baselines['entries'])
         self.zod.wait_diff(self.z_inbox, lambda latest: latest == self.baselines['inbox'])
         sends = self.nec.snapshot(self.n_sends)
@@ -1447,13 +1485,15 @@ class HelloSmoke:
             return
         try:
             entries = self.zod.snapshot(self.z_entries) or []
-            for key in ('local', 'accept'):
+            for key in ('local', 'accept', 'follow', 'follow2'):
                 if any(row[0] == self.markers[key] for row in entries):
                     self.zod.poke({'del': self.markers[key]})
             inbox = self.zod.snapshot(self.z_inbox) or []
             for key in ('accept', 'decline'):
                 if any(row == ['nec', self.markers[key]] for row in inbox):
                     self.zod.poke({'decline': ['~nec', self.markers[key]]})
+            self.zod.poke({'unallow': '~nec'})
+            self.nec.poke({'unfollow': '~zod'})
             self.zod.wait_diff(self.z_entries, lambda latest: latest == self.baselines['entries'])
             self.zod.wait_diff(self.z_inbox, lambda latest: latest == self.baselines['inbox'])
             self.cleanup = 'cleaned'
@@ -1474,6 +1514,7 @@ class HelloSmoke:
             self._step('accept-a', self._accept_a)
             self._step('delivery-b', lambda: self._delivery('decline', 'delivery-b'))
             self._step('decline-b', self._decline_b)
+            self._step('follow', self._follow)
             self._step('cleanup', self._final_cleanup)
         except StepFailure as e:
             self.status = 'inconclusive' if e.category == 'inconclusive' else 'failed'
@@ -1533,7 +1574,8 @@ def run_smoke(project, desk, ships, step_timeout=30, overall=180):
                     next_safe_action='Resolve the preflight refusal, then re-run ./lab smoke.')
     run_id = secrets.token_hex(8)
     prefix = f'smoke-{run_id[:8]}-'
-    markers = dict(local=prefix + 'L', remote=prefix + 'R', accept=prefix + 'A', decline=prefix + 'B')
+    markers = dict(local=prefix + 'L', remote=prefix + 'R', accept=prefix + 'A',
+                   decline=prefix + 'B', follow=prefix + 'F', follow2=prefix + 'G')
     journal = SmokeJournal(project, run_id, evidence, markers)
     return HelloSmoke(project, ships, evidence, journal, step_timeout, overall).run()
 
