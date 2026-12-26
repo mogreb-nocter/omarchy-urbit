@@ -1069,7 +1069,19 @@ class Channel:
 
     def _read(self):
         try:
-            with self.ship.session().open(self.url, timeout=self.idle_timeout) as reply:
+            while not self._stop.is_set():
+                try:
+                    reply = self.ship.session().open(self.url, timeout=self.idle_timeout)
+                    break
+                except urllib.error.HTTPError as e:
+                    e.close()
+                    if e.code != 404:
+                        raise
+                    # The channel is created by the first PUT; retry until one lands.
+                    time.sleep(0.1)
+            else:
+                return
+            with reply:
                 parser = SSEParser()
                 while not self._stop.is_set():
                     line = reply.readline()

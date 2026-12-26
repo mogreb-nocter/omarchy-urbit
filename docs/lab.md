@@ -33,8 +33,8 @@ tested; preview separately.
 
 Preflight refuses when push evidence is missing or stale for the current
 source, a ship is down, or a previous smoke journal is unfinished. Runs write a
-private atomic journal under `$XDG_STATE_HOME/urbit-lab/NAME/smoke/` with an
-intent recorded before each dispatch. Results: `pass` (exit 0), `failed`
+private atomic journal at `$XDG_STATE_HOME/urbit-lab/NAME/smoke-<run-id>.json`
+with an intent recorded before each dispatch. Results: `pass` (exit 0), `failed`
 (first failing step), `inconclusive` (missing evidence — do not retry blindly),
 `uncertain` (transport), `refused` (preflight). `--json` prints one result
 object.

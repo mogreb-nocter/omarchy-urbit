@@ -391,6 +391,23 @@ class ChannelTests(unittest.TestCase):
         with self.assertRaises(lab.SmokeTimeout):
             channel.wait_diff(sub, lambda latest: False, timeout=0.3)
 
+    def test_stream_opens_after_first_put(self):
+        """Eyre creates a channel on the first PUT; GET before that is 404."""
+        import urllib.error
+        class LateServer(FakeServer):
+            def open(self, request, timeout=None):
+                if isinstance(request, str) and not self.puts:
+                    raise urllib.error.HTTPError(request, 404, 'missing',
+                                                 {}, io.BytesIO(b''))
+                return super().open(request, timeout=timeout)
+        server = LateServer(diffs={'/entries': [['a', False]]})
+        channel = lab.Channel(FakeShip('~zod', server))
+        channel.open()
+        self.addCleanup(channel.close)
+        sub = channel.subscribe('/entries')
+        channel.wait_watch(sub)
+        channel.wait_diff(sub, lambda latest: latest == [['a', False]], timeout=5)
+
     def test_close_deletes_channel(self):
         channel, server = self.make()
         self.assertTrue(channel.close())
