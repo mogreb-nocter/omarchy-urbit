@@ -484,7 +484,7 @@ class FakeHelloAgent:
         if key == 'inbox':
             if sender == self.name:
                 return 'err'
-            self.inbox = [[sender, text]] + [e for e in self.inbox if e != [sender, text]]
+            self.inbox = [[sender[1:], text]] + [e for e in self.inbox if e != [sender[1:], text]]
             self.emit('/inbox')
             return 'ok'
         if sender != self.name and not (key == 'add' and self.accept_remote):
@@ -502,7 +502,7 @@ class FakeHelloAgent:
                 self.emit('/entries')
                 return 'ok'
             self.seq += 1
-            self.sends.insert(0, [target, text, 'pending'])
+            self.sends.insert(0, [target[1:], text, 'pending'])
             if not self.skip_pending:
                 self.emit('/sends')
             if self.drop_delivery:
@@ -516,12 +516,14 @@ class FakeHelloAgent:
             self.emit('/sends')
         elif key == 'accept':
             sender, text = payload['accept']
+            sender = sender.removeprefix('~')
             self.entries = [[text, False]] + [e for e in self.entries if e[0] != text]
             self.inbox = [e for e in self.inbox if e != [sender, text]]
             self.emit('/entries')
             self.emit('/inbox')
         elif key == 'decline':
             sender, text = payload['decline']
+            sender = sender.removeprefix('~')
             self.inbox = [e for e in self.inbox if e != [sender, text]]
             self.emit('/inbox')
         return 'ok'
@@ -698,7 +700,7 @@ class SmokeCliTests(SmokeBase):
     def test_cleanup_removes_only_journal_markers(self):
         world = FakeHelloWorld()
         world.agents['zod'].entries = [['keep', False], ['x-A', False], ['x-L', False]]
-        world.agents['zod'].inbox = [['~nec', 'x-B'], ['~nec', 'x-A'], ['~nec', 'keep-me']]
+        world.agents['zod'].inbox = [['nec', 'x-B'], ['nec', 'x-A'], ['nec', 'keep-me']]
         journal = lab.SmokeJournal(self.project(), 'run123', dict(pair=list(lab.SHIPS), source_hash='a' * 64),
                                    dict(local='x-L', remote='x-R', accept='x-A', decline='x-B'))
         journal.finish('uncertain', cleanup='uncertain')
@@ -707,7 +709,7 @@ class SmokeCliTests(SmokeBase):
              patch.object(lab.Ship, 'fresh_session', lambda self: None):
             lab.cleanup_smoke(self.project(), 'run123')
         self.assertEqual(world.agents['zod'].entries, [['keep', False]])
-        self.assertEqual(world.agents['zod'].inbox, [['~nec', 'keep-me']])
+        self.assertEqual(world.agents['zod'].inbox, [['nec', 'keep-me']])
         data = json.loads(journal.path.read_text())
         self.assertEqual((data['status'], data['cleanup']), ('cleaned', 'cleaned'))
 

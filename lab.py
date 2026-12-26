@@ -1361,7 +1361,7 @@ class HelloSmoke:
             seen_pending = False
             for snap in history[before:]:
                 for row in snap:
-                    if row[0] == '~zod' and row[1] == marker:
+                    if row[0] == 'zod' and row[1] == marker:
                         if row[2] == 'pending':
                             seen_pending = True
                         elif row[2] == 'ok' and seen_pending:
@@ -1377,8 +1377,8 @@ class HelloSmoke:
                               'No pending to ok transition observed for the marker.')
         self.zod.wait_diff(self.z_inbox,
                            lambda latest: latest is not None
-                           and sum(1 for row in latest if row == ['~nec', marker]) == 1
-                           and latest == [['~nec', marker]] + self.baselines['inbox'])
+                           and sum(1 for row in latest if row == ['nec', marker]) == 1
+                           and latest == [['nec', marker]] + self.baselines['inbox'])
         if self.zod.snapshot(self.z_entries) != entries_before:
             raise StepFailure(self._current, 'interference', 'Entries changed before acceptance.')
 
@@ -1422,7 +1422,7 @@ class HelloSmoke:
         self.zod.wait_diff(self.z_entries, lambda latest: latest == self.baselines['entries'])
         self.zod.wait_diff(self.z_inbox, lambda latest: latest == self.baselines['inbox'])
         sends = self.nec.snapshot(self.n_sends)
-        expected = [['~zod', self.markers['decline'], 'ok'], ['~zod', self.markers['accept'], 'ok']]
+        expected = [['zod', self.markers['decline'], 'ok'], ['zod', self.markers['accept'], 'ok']]
         if sends[:2] != expected or sends[2:] != self.baselines['sends']:
             raise StepFailure('cleanup', 'assertion', 'Send history does not match the expected residue.')
         self.residue = dict(sends_retained=2, sequence_advancement='inferred from source')
@@ -1440,7 +1440,7 @@ class HelloSmoke:
                     self.zod.poke({'del': self.markers[key]})
             inbox = self.zod.snapshot(self.z_inbox) or []
             for key in ('accept', 'decline'):
-                if any(row == ['~nec', self.markers[key]] for row in inbox):
+                if any(row == ['nec', self.markers[key]] for row in inbox):
                     self.zod.poke({'decline': ['~nec', self.markers[key]]})
             self.zod.wait_diff(self.z_entries, lambda latest: latest == self.baselines['entries'])
             self.zod.wait_diff(self.z_inbox, lambda latest: latest == self.baselines['inbox'])
@@ -1551,7 +1551,7 @@ def cleanup_smoke(project, run_id):
                 require('err' not in channel.wait_response(channel.poke({'del': markers[key]})),
                         'Cleanup delete was rejected.')
         for key in ('accept', 'decline'):
-            if any(row == ['~nec', markers[key]] for row in channel.snapshot(inbox_sub) or []):
+            if any(row == ['nec', markers[key]] for row in channel.snapshot(inbox_sub) or []):
                 require('err' not in channel.wait_response(channel.poke({'decline': ['~nec', markers[key]]})),
                         'Cleanup decline was rejected.')
         channel.wait_diff(entries_sub,
